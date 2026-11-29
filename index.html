@@ -74,6 +74,9 @@ table.list tr:hover td{background:#fdf6fa}
 .notice.warn{background:var(--warn-soft);color:#7a5a08}
 .notice.ok{background:var(--ok-soft);color:var(--ok)}
 .flex{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.dash-show{cursor:pointer;transition:transform .12s,box-shadow .12s}
+.dash-show:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(90,50,70,.14)}
+.dash-go{margin-left:auto;color:var(--accent);font-size:12.5px;font-weight:700}
 .spread{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 dialog{border:none;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.25);padding:0;max-width:min(720px,94vw);width:100%}
 dialog::backdrop{background:rgba(60,30,45,.45)}
@@ -212,7 +215,10 @@ tr.dragging{opacity:.4}
 <section class="tab" id="tab-shows">
   <div class="spread">
     <h2>🎭 公演管理</h2>
-    <button class="btn no-print" onclick="openShowDialog()">＋ 公演を追加</button>
+    <div class="flex no-print">
+      <select id="showMgmtSel" onchange="showMgmtId=this.value;renderShows()" style="width:auto;min-width:220px"></select>
+      <button class="btn" onclick="openShowDialog()">＋ 公演を追加</button>
+    </div>
   </div>
   <div id="showList"></div>
 </section>
@@ -225,6 +231,7 @@ tr.dragging{opacity:.4}
       <select id="appShowFilter" onchange="renderApps()" style="width:auto"></select>
       <button class="btn sub" onclick="openPasteDialog()">📋 LINEテキスト貼り付け</button>
       <button class="btn sub" onclick="openExcelAppDialog()">📊 Excel申込リスト</button>
+      <button class="btn sub" onclick="openSheetUrlDialog()">🔗 スプレッドシート</button>
       <button class="btn" onclick="openAppDialog()">＋ フォームで入力</button>
     </div>
   </div>
@@ -408,7 +415,7 @@ function defaults(){
   return {
     people: [], shows: [], applications: [], customTheaters: [],
     settings: {
-      weights: {guest:100, student:90, staff:80, family:70, member:40, other:20, year:5, supportDiv:1000, bday:15, bdayRange:7, premiere:30, kaisoken:0},
+      weights: {guest:100, student:90, staff:80, family:70, member:40, other:20, year:5, supportDiv:1000, bday:15, bdayRange:7, premiere:30, kaisoken:0, merchPer100:1},
       template: DEFAULT_TEMPLATE
     }
   };
@@ -622,6 +629,7 @@ function scoreOf(personId, app){
   const type=p?p.type:"other";
   let s=(w[type]??0);
   if(p) s+=fcYears(p)*(w.year||0)+(Number(p.bonus)||0);
+  if(p) s+=Math.floor((Number(p.merchTotal)||0)/100)*(w.merchPer100??1);   // 物販100円=1スコア（累計・物販管理で記録）
   if(app) s+=Math.floor((Number(app.support)||0)/(w.supportDiv||1000));
   const kb=Number(w.kaisoken)||0;
   if(kb) s+=sokenHistoryCount(personId)*kb;   // 🎌会総見に参加した方への加点（設定タブ・初期0）
@@ -712,7 +720,8 @@ function renderDash(){
     ② <b>公演</b>タブで公演と各回を登録（日程ページURLからの取り込みが便利です）→
     ③ <b>申込</b>タブでLINEの申込テキストを貼り付け、の順に進めてくださいね。</p></div>`;
   }
-  for(const show of activeShows){
+  if(activeShows.length) html+=`<p class="muted" style="margin:-4px 0 8px">公演をタップすると、その公演の管理ページが開きます（新しく登録した公演が上です）。</p>`;
+  for(const show of showsNewestFirst()){
     const perfs=show.performances||[];
     const apps=DB.applications.filter(a=>a.showId===show.id);
     let entries=0, okc=0, ngc=0, pend=0;
@@ -722,11 +731,12 @@ function renderDash(){
       else pend++;
     }
     const capTotal=perfs.reduce((s,p)=>s+(Number(p.capacity)||0)+(sokenCapOf(p)||0),0);
-    html+=`<div class="card"><div class="spread"><h3 style="margin:0">🎭 ${esc(show.title)} <span class="muted">${esc(theaterOf(show)?.name||"")}・全${perfs.length}回</span></h3>
+    html+=`<div class="card dash-show" role="button" tabindex="0" title="この公演の管理ページを開く" onclick="goShowMgmt('${show.id}')" onkeydown="if(event.key==='Enter')goShowMgmt('${show.id}')"><div class="spread"><h3 style="margin:0">🎭 ${esc(show.title)} <span class="muted">${esc(theaterOf(show)?.name||"")}・全${perfs.length}回</span></h3>
       <span class="muted">付与枚数合計 ${capTotal||"未定"}枚</span></div>
       <div class="flex" style="margin-top:8px">
         <span class="tag st-ok">確定 ${okc}</span><span class="tag st-pending">未処理/案 ${pend}</span><span class="tag st-ng">不可/返金 ${ngc}</span>
         <span class="muted">申込 ${apps.length}名・のべ${entries}口</span>
+        <span class="dash-go">公演管理を開く ›</span>
       </div></div>`;
   }
   el.innerHTML=html;
@@ -1112,12 +1122,27 @@ function sokenNoteOf(perf){
   return s.note!=null ? s.note : defaultSokenNote(s.name);
 }
 
+// 公演を「新しく登録した順」に並べる（DB.shows は登録順に入っているので逆順にする）
+function showsNewestFirst(){ return DB.shows.slice().reverse(); }
+let showMgmtId=null;   // 公演管理で表示中の公演
+// ホームなどから特定の公演の管理ページへ移動する
+function goShowMgmt(showId){
+  showMgmtId=showId;
+  document.querySelector('#mainNav button[data-tab="shows"]')?.click();
+  window.scrollTo(0,0);
+}
 function renderShows(){
   const el=document.getElementById("showList");
+  const sel=document.getElementById("showMgmtSel");
   if(!DB.shows.length){
+    sel.innerHTML=""; sel.style.display="none";
     el.innerHTML=`<div class="card muted">公演がまだありません。「＋ 公演を追加」から登録してください。</div>`; return;
   }
-  el.innerHTML=DB.shows.map(show=>{
+  const ordered=showsNewestFirst();
+  if(!ordered.some(s=>s.id===showMgmtId)) showMgmtId=ordered[0].id;   // 未選択・削除済みなら最新の公演
+  sel.style.display="";
+  sel.innerHTML=ordered.map(s=>`<option value="${s.id}" ${s.id===showMgmtId?"selected":""}>${esc(s.title)}${s.troupe?`（${esc(s.troupe)}）`:""}</option>`).join("");
+  el.innerHTML=ordered.filter(s=>s.id===showMgmtId).map(show=>{
     const th=theaterOf(show);
     const perfs=(show.performances||[]).slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
     const appCount=(perfId,sok)=>{
@@ -1418,7 +1443,7 @@ function saveShow(id){
     pickupWindows:wins
   };
   if(id) Object.assign(DB.shows.find(s=>s.id===id),obj);
-  else { obj.id=uid(); obj.performances=[]; DB.shows.push(obj); }
+  else { obj.id=uid(); obj.performances=[]; DB.shows.push(obj); showMgmtId=obj.id; }
   closeDialog(); rerender();
   if(!id) openPerfAdder(DB.shows[DB.shows.length-1].id);
 }
@@ -1723,26 +1748,102 @@ function loadAppExcel(input){
   const reader=new FileReader();
   reader.onload=e=>{
     const wb=XLSX.read(e.target.result,{type:"array"});
-    // シート自動選択：公演回パターンの列が多く、電話列があるものを優先
-    let best=null;
-    for(const name of wb.SheetNames){
-      const rows=XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:""});
-      for(let h=0;h<Math.min(rows.length,5);h++){
-        const head=rows[h]||[];
-        const perfCols=head.filter(c=>PERF_LABEL_RE.test(String(c))).length;
-        if(perfCols<2) continue;
-        const hasName=head.some(c=>/名前|氏名/.test(String(c)));
-        const hasPhone=head.some(c=>/携帯|電話/.test(String(c)));
-        const score=perfCols*2+(hasPhone?5:0)+(hasName?3:0);
-        if(!best||score>best.score) best={sheet:name, headerRow:h, score};
-        break;
-      }
-    }
-    if(!best){ document.getElementById("ax_body").innerHTML=`<p class="notice warn">公演回の列（[7/28(火)14:30] のような見出し）が見つかりませんでした。シートの形式をご確認ください。</p>`; return; }
-    appXlsCtx={wb, sheet:best.sheet, headerRow:best.headerRow};
-    analyzeAppSheet();
+    if(!pickAppSheet(wb, "file")) document.getElementById("ax_body").innerHTML=`<p class="notice warn">公演回の列（[7/28(火)14:30] のような見出し）が見つかりませんでした。シートの形式をご確認ください。</p>`;
   };
   reader.readAsArrayBuffer(file);
+}
+// ブックの中から申込表らしいシートを選んで解析する（Excelファイル・スプレッドシート共通）
+function pickAppSheet(wb, source){
+  // シート自動選択：公演回パターンの列が多く、電話列があるものを優先
+  let best=null;
+  for(const name of wb.SheetNames){
+    const rows=XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:""});
+    for(let h=0;h<Math.min(rows.length,5);h++){
+      const head=rows[h]||[];
+      const perfCols=head.filter(c=>PERF_LABEL_RE.test(String(c))).length;
+      if(perfCols<2) continue;
+      const hasName=head.some(c=>/名前|氏名|申込者/.test(String(c)));
+      const hasPhone=head.some(c=>/携帯|電話/.test(String(c)));
+      const matrix=/マトリクス/.test(name)?20:0;   // 取次の申込一覧スプレッドシートは「マトリクス」が原本
+      const score=perfCols*2+(hasPhone?5:0)+(hasName?3:0)+matrix;
+      if(!best||score>best.score) best={sheet:name, headerRow:h, score};
+      break;
+    }
+  }
+  if(!best) return false;
+  appXlsCtx={wb, sheet:best.sheet, headerRow:best.headerRow, source};
+  analyzeAppSheet();
+  return true;
+}
+
+/* ---------- Googleスプレッドシート（URL）から申込を読み込む ---------- */
+// 共有設定が「リンクを知っている全員（閲覧者）」のシートを、URLから直接読み込む
+function sheetIdOf(url){ const m=String(url||"").match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,})/); return m?m[1]:null; }
+function sheetGidOf(url){ const m=String(url||"").match(/[#&?]gid=(\d+)/); return m?m[1]:null; }
+function looksLikeLoginPage(text){ return /<html|<!DOCTYPE/i.test(String(text).slice(0,500)); }
+async function fetchSheetWorkbook(url){
+  const id=sheetIdOf(url);
+  if(!id) throw new Error("スプレッドシートのURLではないようです（docs.google.com/spreadsheets/d/… の形のURLを貼り付けてください）");
+  const bust="&_t="+Date.now();   // 古い内容がキャッシュされないように
+  // ① ブック全体（全タブ）を Excel 形式で取得
+  try{
+    const r=await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx${bust}`,{cache:"no-store"});
+    if(r.ok){
+      const buf=await r.arrayBuffer();
+      const head=new TextDecoder().decode(buf.slice(0,300));
+      if(!looksLikeLoginPage(head)) return XLSX.read(new Uint8Array(buf),{type:"array"});
+    }
+  }catch(e){ /* ブラウザの制限で取れない場合は②へ */ }
+  // ② タブ単位で CSV 取得（「マトリクス」タブと、URLで開いていたタブ）
+  const wb=XLSX.utils.book_new();
+  const tries=[["マトリクス",`sheet=${encodeURIComponent("マトリクス")}`]];
+  const gid=sheetGidOf(url); if(gid) tries.push([`タブ(gid=${gid})`,`gid=${gid}`]);
+  let denied=false, lastErr=null;
+  for(const [label,q] of tries){
+    try{
+      const r=await fetch(`https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1&${q}${bust}`,{cache:"no-store"});
+      const text=await r.text();
+      if(!r.ok||looksLikeLoginPage(text)){ denied=true; continue; }
+      if(!text.trim()) continue;
+      const one=XLSX.read(text,{type:"string",raw:true});
+      if(!wb.SheetNames.includes(label)) XLSX.utils.book_append_sheet(wb, one.Sheets[one.SheetNames[0]], label);
+    }catch(e){ lastErr=e; }
+  }
+  if(wb.SheetNames.length) return wb;
+  if(denied) throw new Error("スプレッドシートを開けませんでした。共有設定が「リンクを知っている全員（閲覧者）」になっているかご確認ください。");
+  throw new Error("スプレッドシートに接続できませんでした。インターネット接続を確認して、もう一度お試しください。"+(lastErr?`（${lastErr.message}）`:""));
+}
+function openSheetUrlDialog(){
+  if(typeof XLSX==="undefined"){ alert("読み込み用ライブラリが読み込めていません。インターネット接続を確認してページを再読み込みしてください。"); return; }
+  if(!DB.shows.length){ alert("先に公演タブで公演を登録してください"); return; }
+  appXlsCtx=null;
+  const shows=showsNewestFirst();
+  const cur=document.getElementById("appShowFilter")?.value;
+  const first=shows.find(s=>s.id===cur)||shows.find(s=>s.sheetUrl)||shows[0];
+  showDialog("スプレッドシートから申込を反映", `
+    <p class="muted">Googleスプレッドシートの申込一覧（「マトリクス」タブ＝申込者×公演回の枚数表）を読み込み、<b>シートの最新の内容</b>をアプリに反映します。
+    シートの共有設定は「リンクを知っている全員（閲覧者）」にしておいてください。URLは公演ごとに保存されるので、2回目からは「最新を反映」を押すだけです。</p>
+    <div class="row">
+      <div><label class="fld">対象公演</label><select id="ax_show" onchange="document.getElementById('ax_url').value=(DB.shows.find(s=>s.id===this.value)?.sheetUrl||'');analyzeAppSheet()">${shows.map(s=>`<option value="${s.id}" ${s.id===first.id?"selected":""}>${esc(s.title)}</option>`).join("")}</select></div>
+      <div class="grow"><label class="fld">スプレッドシートのURL</label><input type="text" id="ax_url" value="${esc(first.sheetUrl||"")}" placeholder="https://docs.google.com/spreadsheets/d/…/edit"></div>
+      <div><button class="btn" id="ax_fetchBtn" onclick="loadSheetUrl()">🔄 最新を反映</button></div>
+    </div>
+    <div id="ax_body"></div>`);
+}
+async function loadSheetUrl(){
+  const url=document.getElementById("ax_url").value.trim();
+  const body=document.getElementById("ax_body"), btn=document.getElementById("ax_fetchBtn");
+  if(!url){ body.innerHTML=`<p class="notice warn">スプレッドシートのURLを入力してください。</p>`; return; }
+  btn.disabled=true; body.innerHTML=`<p class="muted" style="margin-top:8px">スプレッドシートを読み込んでいます…</p>`;
+  try{
+    const wb=await fetchSheetWorkbook(url);
+    const show=DB.shows.find(s=>s.id===document.getElementById("ax_show").value);
+    if(show && show.sheetUrl!==url){ show.sheetUrl=url; save(); }   // 公演ごとにURLを記憶
+    if(!pickAppSheet(wb, "sheet")) body.innerHTML=`<p class="notice warn">読み込めましたが、公演回の列（12/19(土) 13:30 のような見出し）が見つかりませんでした。「マトリクス」タブがあるシートかご確認ください。</p>`;
+    else if(appXlsCtx) appXlsCtx.fetchedAt=new Date();
+  }catch(e){
+    body.innerHTML=`<p class="notice warn" style="margin-top:8px">${esc(e.message)}</p>`;
+  }finally{ btn.disabled=false; }
 }
 function analyzeAppSheet(){
   if(!appXlsCtx) return;
@@ -1751,7 +1852,7 @@ function analyzeAppSheet(){
   const sheet=appXlsCtx.sheet, headerRow=appXlsCtx.headerRow;
   const rows=XLSX.utils.sheet_to_json(wb.Sheets[sheet],{header:1,defval:""});
   const head=rows[headerRow]||[];
-  const cName=(()=>{const i=head.findIndex(c=>/名前|氏名/.test(String(c))); return i<0?0:i;})();
+  const cName=(()=>{const i=head.findIndex(c=>/名前|氏名|申込者/.test(String(c))); return i<0?0:i;})();
   const cPhone=head.findIndex(c=>/携帯|電話/.test(String(c)));
   const cHenka=head.findIndex(c=>/振替/.test(String(c)));
   const cBiko=head.findIndex(c=>/備考|その他.*記入|お伝えしたい/.test(String(c)));
@@ -1806,7 +1907,9 @@ function analyzeAppSheet(){
     ${wb.SheetNames.length>1?`<div class="row"><div><label class="fld">読み込むシート</label><select onchange="appXlsCtx.sheet=this.value;appXlsCtx.headerRow=0;analyzeAppSheet()">${wb.SheetNames.map(sn=>`<option ${sn===sheet?"selected":""}>${esc(sn)}</option>`).join("")}</select></div></div>`:""}
     ${unmatchedCols.length?`<label style="font-size:13px;display:block;margin-top:6px"><input type="checkbox" class="chk" id="ax_autoPerf" checked> 未登録の回（${unmatchedCols.map(pc=>`${pc.mo}/${pc.da} ${pc.time}`).join("・")}）を公演に自動追加する</label>`:""}
     ${caps.length?`<label style="font-size:13px;display:block;margin-top:6px"><input type="checkbox" class="chk" id="ax_caps" checked> 「チケット枚数」の付与枚数も各回に設定する</label>`:""}
-    <p class="muted" style="margin-top:6px">すでに登録済みの申込（同じ方・同じ公演）は枚数を更新し、新しい回の希望を追加します。確定済み（○/×）の行はそのまま残します。</p>
+    ${appXlsCtx.source==="sheet"&&appXlsCtx.fetchedAt?`<p class="muted" style="margin-top:6px">🔄 ${appXlsCtx.fetchedAt.toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})} 時点のシートの内容です。</p>`:""}
+    <label style="font-size:13px;display:block;margin-top:6px"><input type="checkbox" class="chk" id="ax_prune" ${appXlsCtx.source==="sheet"?"checked":""}> シートで<b>空欄になった回</b>（キャンセル・日程変更）をアプリからも取り消す（未処理・案の段階のものだけ。確定済みは残してお知らせします）</label>
+    <p class="muted" style="margin-top:6px">すでに登録済みの申込（同じ方・同じ公演）は枚数を更新し、新しい回の希望を追加します。確定済み（○/×）の行はそのまま残し、シートと違う場合は読み込み後にお知らせします。</p>
     <div class="flex" style="margin-top:10px;justify-content:flex-end">
       <button class="btn ghost" onclick="closeDialog()">キャンセル</button>
       <button class="btn" onclick="runAppImport()">この内容で読み込む</button>
@@ -1841,7 +1944,22 @@ function runAppImport(){
     }
   }
   // 申込の取り込み
-  let newApps=0, updApps=0, skipped=0, newPeople=0;
+  let newApps=0, updApps=0, skipped=0, newPeople=0, removed=0;
+  const prune=!!document.getElementById("ax_prune")?.checked;
+  const warns=[];   // 確定済みでシートと食い違うもの（自動では変えない）
+  const OPEN_ST=["pending","proposed","proposedNg"];
+  const perfName=(perfId,sok)=>{ const p=findPerf(show,perfId); return p?`${perfShort(p)}${sok?"🎌":""}`:"(不明な回)"; };
+  const coveredBySheet=en=>ctx.perfCols.some(pc=>pc.perfId===en.perfId && !!pc.soken===!!en.soken);
+  // シートで空欄になった希望を取り消す（未確定のみ）。確定済みはお知らせに回す
+  const pruneApp=(a,wants,name)=>{
+    a.entries=a.entries.filter(en=>{
+      if(!coveredBySheet(en)) return true;
+      if(wants.some(w=>w.perfId===en.perfId && !!w.soken===!!en.soken)) return true;
+      if(OPEN_ST.includes(en.status)){ removed++; return false; }
+      warns.push(`${name}：${perfName(en.perfId,en.soken)} がシートでは空欄（アプリでは「${ST_LABEL[en.status]||en.status}」）`);
+      return true;
+    });
+  };
   const today=new Date();
   const todayIso=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;
   for(let i=ctx.headerRow+1;i<ctx.rows.length;i++){
@@ -1850,7 +1968,15 @@ function runAppImport(){
     const phone=ctx.cPhone>=0?normImportPhone(r[ctx.cPhone]):"";
     const wants=ctx.perfCols.filter(pc=>pc.perfId && Number(r[pc.col])>0)
       .map(pc=>({perfId:pc.perfId, count:Number(r[pc.col]), soken:!!pc.soken}));
-    if(!wants.length){ skipped++; continue; }
+    if(!wants.length){
+      // 全部の回が空欄＝全キャンセルの方。既存の申込があれば取り消しを反映
+      if(prune){
+        const ps=findPersonMatch(name, phone, "");
+        const ea=ps&&DB.applications.find(x=>x.showId===show.id && x.personId===ps.id);
+        if(ea) pruneApp(ea, [], name);
+      }
+      skipped++; continue;
+    }
     let person=findPersonMatch(name, phone, "");
     if(!person){ person={id:uid(), name, type:"other", years:{}, bonus:0, phone, note:"Excel申込から自動登録"}; DB.people.push(person); newPeople++; }
     else if(phone && !person.phone) person.phone=phone;
@@ -1866,16 +1992,29 @@ function runAppImport(){
     }else{ updApps++; if(note) a.note=note; }
     for(const w of wants){
       const en=a.entries.find(e=>e.perfId===w.perfId && !!e.soken===!!w.soken);
-      if(en){ if(["pending","proposed","proposedNg"].includes(en.status)) en.count=w.count; }
+      if(en){
+        if(OPEN_ST.includes(en.status)) en.count=w.count;
+        else if(Number(en.count)!==w.count) warns.push(`${name}：${perfName(w.perfId,w.soken)} の枚数がシート${w.count}枚／アプリ${en.count}枚（「${ST_LABEL[en.status]||en.status}」のため変更していません）`);
+      }
       else{
         const ne={id:uid(), perfId:w.perfId, count:w.count, status:"pending", transferTo:null, refundAmount:null, refundDone:false, seats:[]};
         if(w.soken) ne.soken=true;
         a.entries.push(ne);
       }
     }
+    if(prune) pruneApp(a, wants, name);
   }
+  // 希望が1件もなくなった申込は削除（確定済みが残っている申込は残す）
+  const before=DB.applications.length;
+  DB.applications=DB.applications.filter(a=>a.showId!==show.id || a.entries.length);
+  const emptied=before-DB.applications.length;
+  const srcLabel=appXlsCtx?.source==="sheet"?"スプレッドシート":"Excel申込リスト";
   closeDialog(); rerender();
-  alert(`Excel申込リストを読み込みました。\n新規申込 ${newApps}件／既存更新 ${updApps}件${skipped?`／枚数なしスキップ ${skipped}名`:""}${newPeople?`\n名簿外の方 ${newPeople}名を「その他」として名簿に追加しました`:""}`);
+  let msg=`${srcLabel}を読み込みました。\n新規申込 ${newApps}件／既存更新 ${updApps}件${skipped?`／枚数なし ${skipped}名`:""}`;
+  if(prune) msg+=`\nシートで空欄になった希望 ${removed}件を取り消しました${emptied?`（申込そのものがなくなった方 ${emptied}名）`:""}`;
+  if(newPeople) msg+=`\n名簿外の方 ${newPeople}名を「その他」として名簿に追加しました`;
+  if(warns.length) msg+=`\n\n⚠ 確定済みでシートと違うもの ${warns.length}件（自動では変えていません。振り分けタブでご確認ください）\n・`+warns.slice(0,15).join("\n・")+(warns.length>15?`\n…ほか${warns.length-15}件`:"");
+  alert(msg);
 }
 
 /* ---------- 申込フォーム ---------- */
