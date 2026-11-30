@@ -1099,6 +1099,56 @@ function seatCostOf(show, theater, seatKeys){
   });
   return {text:parts.join("・"), total:known?total:null};
 }
+/* ---------- 基本枠と追加分 ----------
+   基本枠：各回にもともとある枚数（既定 S席3枚。公演設定で変更可）
+   追加分：劇団からの「出演者団体席お申込み表」の回答で増えた枚数（席種未定）→ perf.extraCap
+   付与枚数(capacity) ＝ 席種別の枚数(classCaps)の合計 ＋ 追加分(extraCap) */
+const DEFAULT_BASE_CAP={cls:"S", count:3};
+function baseCapOf(show){
+  const b=Object.assign({}, DEFAULT_BASE_CAP, show?.baseCap||{});
+  const classes=theaterClasses(theaterOf(show));
+  const cls=classes?(classes.some(([c])=>c===b.cls)?b.cls:"S"):null;
+  return {cls, count:Math.max(0,Number(b.count)||0)};
+}
+function baseCapText(show){ const b=baseCapOf(show); return b.count?`${b.cls?b.cls+"席":""}${b.count}枚`:"なし"; }
+// 基本枠を回にセット（席種別の劇場は classCaps に、一律料金の劇場は枚数だけ）
+function applyBaseCap(show, perf){
+  const b=baseCapOf(show);
+  perf.extraCap=Number(perf.extraCap)||0;
+  if(b.cls){ perf.classCaps=b.count?{[b.cls]:b.count}:null; }
+  perf.capacity=(b.count+perf.extraCap)||null;
+  updateCapNote(perf);
+}
+function newPerf(show, fields){
+  const p=Object.assign({id:uid(), heldSeats:[], seatAssign:{}}, fields);
+  applyBaseCap(show, p);
+  return p;
+}
+function hasCapSet(p){ return p.capacity!=null || !!p.classCaps; }
+// 回の表示用メモ〔S3・未定17〕を付け直す
+function updateCapNote(p){
+  const parts=Object.entries(p.classCaps||{}).map(([c,n])=>`${c}${n}`);
+  if(Number(p.extraCap)>0) parts.push(`未定${p.extraCap}`);
+  const base=(p.note||"").replace(/〔[^〕]*〕/g,"").trim();
+  p.note=parts.length&&p.classCaps?(base?base+" ":"")+`〔${parts.join("・")}〕`:base;
+}
+// 追加分を書き換えて付与枚数を計算し直す
+function setExtraCap(show, p, extra){
+  const prev=Number(p.extraCap)||0; extra=Math.max(0,Number(extra)||0);
+  if(p.classCaps) p.capacity=Object.values(p.classCaps).reduce((t,n)=>t+Number(n),0)+extra;
+  else if(p.capacity==null) p.capacity=baseCapOf(show).count+extra||null;   // 未設定の回は基本枠＋追加分
+  else p.capacity=Math.max(0,Number(p.capacity)-prev)+extra;              // 一律料金：基本枠ぶんは残して追加分だけ差し替え
+  p.extraCap=extra;
+  updateCapNote(p);
+}
+function fillBaseCaps(showId){
+  const show=DB.shows.find(s=>s.id===showId);
+  const targets=(show.performances||[]).filter(p=>!hasCapSet(p));
+  if(!targets.length){ alert("付与枚数が未設定の回はありません。"); return; }
+  if(!confirm(`付与枚数が未設定の ${targets.length}回に、基本枠（${baseCapText(show)}）を入れます。\n（設定済みの回はそのままです。あとから1回ずつ変更できます）`)) return;
+  for(const p of targets) applyBaseCap(show, p);
+  rerender();
+}
 function perfLabel(perf){ return `${fmtDate(perf.date)} ${perf.time}`; }
 function perfShort(perf){ return `${fmtDateShort(perf.date)}${perf.time}`; }
 function findPerf(show,perfId){ return (show.performances||[]).find(p=>p.id===perfId); }
@@ -1179,10 +1229,10 @@ function renderShows(){
       const skSum=sk?`<br><span style="font-size:11px;color:#2e6b3a">一般${p.capacity??"未定"}${p.capacity!=null?"枚":""} ＋ 🎌${skCap??"未定"}${skCap!=null?"枚":""}${p.capacity!=null&&skCap!=null?` ＝ <b>計${(Number(p.capacity)||0)+skCap}枚</b>`:""}</span>`:"";
       const capCell=hasClasses
         ? `<td data-label="付与枚数" style="width:170px"><b>${p.capacity??"未定"}</b>${p.capacity!=null?"枚":""}
-             ${p.classCaps?`<br><span class="muted" style="font-size:11px">${esc(Object.entries(p.classCaps).map(([c,n])=>`${c}${n}`).join("・"))}</span>`:""}${skSum}
+             ${p.classCaps||p.extraCap?`<br><span class="muted" style="font-size:11px">${esc(Object.entries(p.classCaps||{}).map(([c,n])=>`${c}${n}`).join("・"))}${Number(p.extraCap)>0?`${p.classCaps?" ＋ ":""}<b style="color:#7c2d52">追加${p.extraCap}（席種未定）</b>`:""}</span>`:""}${skSum}
              <br><button class="btn mini ghost no-print" onclick="openCapDialog('${show.id}','${p.id}')">✎ 席種別に入力${sk?"（一般＋総見）":""}</button></td>`
         : `<td data-label="付与枚数" style="width:130px"><input type="number" value="${p.capacity??""}" placeholder="未定" min="0"
-             onchange="setCapacity('${show.id}','${p.id}',this.value)" style="width:90px"> 枚${skSum}</td>`;
+             onchange="setCapacity('${show.id}','${p.id}',this.value)" style="width:90px"> 枚${Number(p.extraCap)>0?`<br><span class="muted" style="font-size:11px">うち追加${p.extraCap}</span>`:""}${skSum}</td>`;
       // 総見設定（日付の左の独立した列）：🎌名＋総見枠の枚数・申込・確定
       const sokenCell=`<td class="perf-soken-td" data-label="総見設定" style="vertical-align:top">
         ${sk
@@ -1208,10 +1258,11 @@ function renderShows(){
         <div class="flex no-print">
           <button class="btn mini sub" onclick="openShowDialog('${show.id}')">✎ 公演設定</button>
           <button class="btn mini ghost" onclick="openPerfAdder('${show.id}')">＋ 回を追加</button>
+          <button class="btn mini sub" onclick="openFormOcrDialog('${show.id}')" title="劇団の「出演者団体席お申込み表」の写真から、各回の追加枚数を読み取ります">📷 申込み表から追加枚数</button>
           <button class="btn mini danger" onclick="deleteShow('${show.id}')">削除</button>
         </div>
       </div>
-      <p class="muted">チケット代 ${priceSummary(show)}　／　お渡し場所：${esc(show.pickupPlace||"未設定")}　／　受取時間：${(show.pickupWindows||[]).length?show.pickupWindows.map(w=>`${w.time}公演→${w.from}〜${w.to}`).join("・"):"未設定"}</p>
+      <p class="muted">基本枠（各回）${baseCapText(show)}${(show.performances||[]).some(p=>!hasCapSet(p)&&!p.blocked)?` <button class="btn mini ghost no-print" onclick="fillBaseCaps('${show.id}')">未設定の回に基本枠を入れる</button>`:""}　／　チケット代 ${priceSummary(show)}　／　お渡し場所：${esc(show.pickupPlace||"未設定")}　／　受取時間：${(show.pickupWindows||[]).length?show.pickupWindows.map(w=>`${w.time}公演→${w.from}〜${w.to}`).join("・"):"未設定"}</p>
       <div style="overflow-x:auto;margin-top:8px"><table class="list perf-table">
         <thead><tr><th class="no-print">総見設定</th><th>公演回</th><th>付与枚数</th><th>申込状況</th><th>取次確定</th><th class="no-print"></th></tr></thead>
         <tbody>${rows||`<tr><td colspan="6" class="muted">回が未登録です</td></tr>`}</tbody>
@@ -1256,6 +1307,9 @@ function openCapDialog(showId,perfId){
   showDialog(`付与枚数（席種別） ─ ${perfLabel(p)}`, `
     <p class="muted">劇団から割り当てられた枚数を席種ごとに入力してください。公演途中でチケットが追加されたときも、ここで該当の席種に加算すればOKです（合計・振り分け・席種割当の枠すべてに反映されます）。</p>
     ${section("g", sk?"🎫 一般席":"席種ごとの枚数", p.classCaps)}
+    <div class="row" style="margin-top:4px"><div><label class="fld">＋ 席種未定の追加分</label>
+      <input type="number" id="capd-extra" min="0" value="${Number(p.extraCap)||""}" style="width:90px" oninput="capdTotal()"> 枚</div>
+      <p class="muted" style="align-self:center">劇団の申込み表の回答で増えた枚数など。席種が決まったら上の席種に移して、ここを減らしてください。</p></div>
     ${sk?section("s", `🎌 ${esc(sk.name)}席`, sk.classCaps):""}
     ${sk?`<p class="muted">※一般席と総見席は別枠として管理されます（付与枚数欄に「一般＋🎌＝計」と表示）。総見名は一覧の🎌ボタンで設定します。</p>`:""}
     ${p.note?`<p class="muted">現在のメモ：${esc(p.note)}</p>`:""}
@@ -1270,6 +1324,7 @@ function capdTotal(){
     if(!el) continue;
     let t=0, any=false;
     document.querySelectorAll(`#dlg .capd-in[data-pool="${pool}"]`).forEach(i=>{ const v=Number(i.value); if(i.value!==""&&v>=0){ t+=v; any=true; } });
+    if(pool==="g"){ const ex=document.getElementById("capd-extra"); if(ex&&Number(ex.value)>0){ t+=Number(ex.value); any=true; } }
     el.textContent=any?t+"枚":"—";
   }
 }
@@ -1286,16 +1341,12 @@ function saveCapDialog(showId,perfId){
   };
   // 一般席
   const g=collect("g");
-  if(g){
-    p.classCaps=g;
-    p.capacity=Object.values(g).reduce((s,n)=>s+n,0);
-    const breakdown=Object.entries(g).map(([c,n])=>`${c}${n}`).join("・");
-    const base=(p.note||"").replace(/〔[^〕]*〕/g,"").trim();
-    p.note=(base?base+" ":"")+`〔${breakdown}〕`;
-  }else{
-    p.classCaps=null; p.capacity=null;
-    p.note=(p.note||"").replace(/〔[^〕]*〕/g,"").trim();
-  }
+  const extra=Math.max(0,Number(document.getElementById("capd-extra")?.value)||0);
+  p.extraCap=extra;
+  p.classCaps=g;
+  const tot=(g?Object.values(g).reduce((s,n)=>s+n,0):0)+extra;
+  p.capacity=tot||null;
+  updateCapNote(p);
   // 総見席（総見枠がある回のみ。総見名はそのまま保持し、枚数だけ更新）
   if(sokenOf(p)){
     const s=collect("s");
@@ -1388,6 +1439,7 @@ function openShowDialog(id){
       <div><label class="fld">会携帯</label><input type="text" id="sf_phone" value="${esc(s?.phone||"080-6262-7000")}" style="width:150px"></div>
     </div>
     <div id="sf_priceArea" style="margin-top:10px"></div>
+    <div id="sf_baseArea" style="margin-top:10px"></div>
     <div class="row" style="margin-top:10px">
       <div class="grow"><label class="fld">チケットお渡し場所</label><input type="text" id="sf_place" value="${esc(s?.pickupPlace||"")}" placeholder="例：宝塚バウホール正面入口 左手付近"></div>
     </div>
@@ -1416,6 +1468,12 @@ function renderPriceInputs(showId){
   }else{
     area.innerHTML=`<div class="row"><div><label class="fld">チケット代（全席一律・円）</label><input type="number" id="sf_price" value="${s?.ticketPrice||""}" style="width:120px" placeholder="円"></div></div>`;
   }
+  // 基本枠（各回にもともとある枚数）
+  const b=Object.assign({}, DEFAULT_BASE_CAP, s?.baseCap||{});
+  document.getElementById("sf_baseArea").innerHTML=`<label class="fld">基本枠（各回にもともとある枚数。新しく追加する回に自動で入ります）</label><div class="row">
+    ${classes?`<div><label class="fld">席種</label><select id="sf_baseCls" style="width:90px">${classes.map(([c])=>`<option ${c===b.cls?"selected":""}>${c}</option>`).join("")}</select></div>`:""}
+    <div><label class="fld">枚数</label><input type="number" id="sf_baseCount" min="0" value="${b.count}" style="width:80px"></div>
+    <p class="muted" style="align-self:center">登録済みの回は変わりません（回ごとの「✎ 席種別に入力」で直せます）。</p></div>`;
 }
 function pickupWinRow(w){
   return `<div class="row pickup-win" style="margin-bottom:6px">
@@ -1440,7 +1498,8 @@ function saveShow(id){
     ticketPrice:prices?null:(Number(document.getElementById("sf_price")?.value)||null),
     phone:document.getElementById("sf_phone").value.trim(),
     pickupPlace:document.getElementById("sf_place").value.trim(),
-    pickupWindows:wins
+    pickupWindows:wins,
+    baseCap:{cls:document.getElementById("sf_baseCls")?.value||"S", count:Math.max(0,Number(document.getElementById("sf_baseCount")?.value)||0)}
   };
   if(id) Object.assign(DB.shows.find(s=>s.id===id),obj);
   else { obj.id=uid(); obj.performances=[]; DB.shows.push(obj); showMgmtId=obj.id; }
@@ -1490,7 +1549,7 @@ function addPerfOne(showId){
   const date=document.getElementById("pa_date").value, time=document.getElementById("pa_time").value;
   if(!date||!time){ alert("日付と時刻を入れてください"); return; }
   if(!show.performances.some(p=>p.date===date&&p.time===time))
-    show.performances.push({id:uid(), date, time, capacity:null, heldSeats:[], seatAssign:{}});
+    show.performances.push(newPerf(show,{date, time}));
   save();
   document.getElementById("pa_list").innerHTML=perfAdderList(show);
 }
@@ -1504,7 +1563,7 @@ function addPerfBulk(showId){
     const iso=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
     for(const t of times)
       if(!show.performances.some(p=>p.date===iso&&p.time===t))
-        show.performances.push({id:uid(), date:iso, time:t, capacity:null, heldSeats:[], seatAssign:{}});
+        show.performances.push(newPerf(show,{date:iso, time:t}));
     d.setDate(d.getDate()+1);
   }
   save();
@@ -1589,8 +1648,8 @@ function applyScheduleImport(){
     if(!c.checked) continue;
     const p=ctx.perfs[Number(c.dataset.i)];
     if(show.performances.some(x=>x.date===p.date&&x.time===p.time)) continue;
-    show.performances.push({id:uid(), date:p.date, time:p.time, capacity:null,
-      blocked:!!p.blocked, blockedReason:p.reason||"", note:p.note||"", heldSeats:[], seatAssign:{}});
+    show.performances.push(newPerf(show,{date:p.date, time:p.time,
+      blocked:!!p.blocked, blockedReason:p.reason||"", note:p.note||""}));
     added++;
   }
   save();
@@ -1929,7 +1988,7 @@ function runAppImport(){
     if(pc.perfId) continue;
     if(!autoPerf) continue;
     const iso=`${yearGuess}-${String(pc.mo).padStart(2,"0")}-${String(pc.da).padStart(2,"0")}`;
-    const perf={id:uid(), date:iso, time:pc.time, capacity:null, heldSeats:[], seatAssign:{}};
+    const perf=newPerf(show,{date:iso, time:pc.time});
     show.performances.push(perf);
     pc.perfId=perf.id;
   }
@@ -2125,6 +2184,365 @@ function saveApp(id){
   if(person.bank===undefined||person.bank==="") person.bank=a.bank;
   closeDialog(); rerender();
 }
+
+/* ================= 出演者団体席お申込み表（画像）→ 各回の追加枚数 =================
+   劇団から届く「出演者団体席お申込み表」の写真を読み取り、各回の「一次回答」「最終回答」の枚数を
+   公演の回に当てはめて、基本枠に上乗せする「追加分（席種未定）」として登録する。
+   読み取りは端末内（tesseract.js）。表の罫線を消してから読み、確認表で手直ししてから反映する。 */
+
+// 写真 → 読み取り用の白黒画像（罫線を消す）
+async function formPrepCanvas(file, opt){
+  let img;
+  try{ img=await createImageBitmap(file,{imageOrientation:"from-image"}); }catch(e){ img=await createImageBitmap(file); }
+  const sc=Math.min(3, Math.max(0.5, 2900/Math.max(img.width,img.height)));   // 長辺 約2900px にそろえる
+  const W=Math.round(img.width*sc), H=Math.round(img.height*sc);
+  const ang=formSkewAngle(img);                  // 写真の傾き（度）
+  const cv=document.createElement("canvas"); cv.width=W; cv.height=H;
+  const ctx=cv.getContext("2d",{willReadFrequently:true});
+  ctx.fillStyle="#fff"; ctx.fillRect(0,0,W,H);
+  ctx.imageSmoothingQuality="high";
+  ctx.translate(W/2,H/2); ctx.rotate(-ang*Math.PI/180); ctx.drawImage(img,-W/2,-H/2,W,H); ctx.setTransform(1,0,0,1,0,0);
+  const id=ctx.getImageData(0,0,W,H), d=id.data;
+  const g=new Float32Array(W*H);
+  for(let i=0,j=0;j<g.length;i+=4,j++) g[j]=d[i]*0.299+d[i+1]*0.587+d[i+2]*0.114;
+  // 局所平均で二値化（影・ムラに強い）
+  const S=new Float64Array((W+1)*(H+1));
+  for(let y=0;y<H;y++){ let row=0; for(let x=0;x<W;x++){ row+=g[y*W+x]; S[(y+1)*(W+1)+x+1]=S[y*(W+1)+x+1]+row; } }
+  const R=15, C=15, ink=new Uint8Array(W*H);
+  for(let y=0;y<H;y++){
+    const y0=Math.max(0,y-R), y1=Math.min(H,y+R+1);
+    for(let x=0;x<W;x++){
+      const x0=Math.max(0,x-R), x1=Math.min(W,x+R+1);
+      const sum=S[y1*(W+1)+x1]-S[y0*(W+1)+x1]-S[y1*(W+1)+x0]+S[y0*(W+1)+x0];
+      if(g[y*W+x] < sum/((y1-y0)*(x1-x0))-C) ink[y*W+x]=1;
+    }
+  }
+  // 長い横線・縦線（＝表の罫線）を見つけて消す
+  // 少し傾いた線・かすれた線も拾えるよう、上下（左右）1pxのずれと2pxまでの切れ目は同じ線とみなす
+  const L=Math.max(30, Math.round(W/37)), line=new Uint8Array(W*H), GAP=opt?.gap??2, TOL=opt?.tol??1;
+  const inkAt=(x,y)=>x>=0&&x<W&&y>=0&&y<H&&ink[y*W+x];
+  for(let y=0;y<H;y++){
+    let start=-1, last=-1;
+    for(let x=0;x<=W;x++){
+      const on=x<W&&(inkAt(x,y)||(TOL&&(inkAt(x,y-1)||inkAt(x,y+1))));
+      if(on){ if(start<0) start=x; last=x; }
+      else if(start>=0 && (x-last>GAP || x===W)){
+        if(last-start+1>=L) for(let k=start;k<=last;k++) for(let dy=-TOL;dy<=TOL;dy++) if(inkAt(k,y+dy)) line[(y+dy)*W+k]=1;
+        start=-1;
+      }
+    }
+  }
+  for(let x=0;x<W;x++){
+    let start=-1, last=-1;
+    for(let y=0;y<=H;y++){
+      const on=y<H&&(inkAt(x,y)||(TOL&&(inkAt(x-1,y)||inkAt(x+1,y))));
+      if(on){ if(start<0) start=y; last=y; }
+      else if(start>=0 && (y-last>GAP || y===H)){
+        if(last-start+1>=L) for(let k=start;k<=last;k++) for(let dx=-TOL;dx<=TOL;dx++) if(inkAt(x+dx,k)) line[k*W+x+dx]=1;
+        start=-1;
+      }
+    }
+  }
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    let on=ink[y*W+x];
+    if(on) for(let dy=-1;dy<=1&&on;dy++) for(let dx=-1;dx<=1;dx++){ const yy=y+dy, xx=x+dx; if(yy>=0&&yy<H&&xx>=0&&xx<W&&line[yy*W+xx]){ on=0; break; } }
+    const v=on?0:255, i=(y*W+x)*4; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255;
+  }
+  ctx.putImageData(id,0,0);
+  return cv;
+}
+
+// 傾きの推定：小さく縮めた画像で、行の濃淡がいちばんくっきり並ぶ角度を探す（罫線・文字の行が水平になる角度）
+function formSkewAngle(img){
+  const k=900/Math.max(img.width,img.height), w=Math.round(img.width*k), h=Math.round(img.height*k);
+  const c=document.createElement("canvas"); c.width=w; c.height=h;
+  const x=c.getContext("2d",{willReadFrequently:true}); x.drawImage(img,0,0,w,h);
+  const d=x.getImageData(0,0,w,h).data, g=new Float32Array(w*h);
+  let mean=0; for(let i=0,j=0;j<g.length;i+=4,j++){ g[j]=d[i]*0.299+d[i+1]*0.587+d[i+2]*0.114; mean+=g[j]; } mean/=g.length;
+  const pts=[]; for(let y=0;y<h;y++) for(let xx=0;xx<w;xx++) if(g[y*w+xx]<mean-45) pts.push(xx-w/2, y-h/2);
+  if(pts.length<200) return 0;
+  const score=a=>{ const r=a*Math.PI/180, sn=Math.sin(r), cs=Math.cos(r), bins=new Float64Array(h*2+4);
+    for(let i=0;i<pts.length;i+=2){ const yy=Math.round(-pts[i]*sn+pts[i+1]*cs+h+2); if(yy>=0&&yy<bins.length) bins[yy]++; }
+    let s2=0; for(const b of bins) s2+=b*b; return s2; };
+  let best=0, bs=-1;
+  for(let a=-5;a<=5.001;a+=0.25){ const v=score(a); if(v>bs){ bs=v; best=a; } }
+  for(let a=best-0.25;a<=best+0.25;a+=0.05){ const v=score(a); if(v>bs){ bs=v; best=a; } }
+  return Math.abs(best)<0.1?0:best;
+}
+
+// 読み取り結果（TSV）→ 表の行ごとの {side, y, dateHint, time, sab, first, final, raw}
+function parseFormTsv(tsv, W, validTimes){
+  const words=[];
+  for(const ln of String(tsv).split("\n")){
+    const c=ln.split("\t");
+    if(c.length<12 || c[0]!=="5") continue;
+    const t=c[11].trim(); if(!t) continue;
+    const left=+c[6], top=+c[7], w=+c[8], h=+c[9];
+    words.push({x:left+w/2, y:top+h/2, h, left, text:t});
+  }
+  if(!words.length) return [];
+  const hs=words.map(w=>w.h).sort((a,b)=>a-b), mh=hs[Math.floor(hs.length/2)]||20;
+  // 左右2つの表に分ける：中央付近で単語のない縦の隙間を探す
+  let split=W*0.46, bestGap=-1;
+  for(let x=Math.round(W*0.38); x<=Math.round(W*0.58); x+=4){
+    const near=words.filter(w=>Math.abs(w.x-x)<W*0.03).length;
+    if(bestGap<0||near<bestGap){ bestGap=near; split=x; }
+  }
+  const rows=[];
+  for(const side of [0,1]){
+    const ws=words.filter(w=>(w.x<split)===(side===0)).sort((a,b)=>a.y-b.y);
+    const groups=[];
+    for(const w of ws){
+      const gq=groups.find(gr=>Math.abs(gr.y-w.y)<mh*0.6);
+      if(gq){ gq.ws.push(w); gq.y=(gq.y*(gq.ws.length-1)+w.y)/gq.ws.length; } else groups.push({y:w.y, ws:[w]});
+    }
+    groups.sort((a,b)=>a.y-b.y);
+    for(const gr of groups){
+      const raw=gr.ws.sort((a,b)=>a.left-b.left).map(w=>w.text).join(" ");
+      const r=parseFormRow(raw, validTimes);
+      if(r) rows.push(Object.assign(r,{side, y:gr.y, raw}));
+    }
+  }
+  return rows;
+}
+// 1行ぶんの文字列から 日付ヒント・時刻・SAB可能・一次回答・最終回答 を取り出す
+function parseFormRow(raw, validTimes){
+  let s=String(raw).normalize("NFKC")
+    .replace(/[oOＯ〇]/g,"0").replace(/[ilIl|｜!]/g,m=>m==="|"||m==="｜"?" ":"1");
+  // 時刻（13:30 / 1530 / 3:30 / 1n:00 など崩れも拾う）
+  let time=null, tIdx=-1, tLen=0;
+  const tm=s.match(/(?<!\d)(\d{1,2}|\d?[nhtT])\s*[:：;]\s*(\d{2})(?!\d)/) || s.match(/(?<![\d])(1[0-9]|2[0-3])([0-5]0)(?![\d])/);
+  if(tm){
+    tIdx=tm.index; tLen=tm[0].length;
+    const hh=String(tm[1]).replace(/[nhtT]/g,"1"), mm=tm[2];
+    time=snapTime(hh, mm, validTimes);
+  }
+  const before=tIdx>=0?s.slice(0,tIdx):"", after=tIdx>=0?s.slice(tIdx+tLen):s;
+  const nums=(after.match(/\d+/g)||[]).map(Number);
+  // SAB可能（2〜3桁）→ その後ろの2つが 一次回答・最終回答
+  // SAB可能は「後ろに数字が続く、いちばん右の 40以上の数」。一次・最終はその後ろの最後の2つ（間に紛れた記号の数字は飛ばす）
+  let i=-1;
+  for(let q=nums.length-2;q>=0;q--) if(nums[q]>=40){ i=q; break; }
+  if(i<0 && nums.length && nums[nums.length-1]>=40) i=nums.length-1;
+  let sab=null, first=null, final=null;
+  if(i>=0){
+    sab=nums[i];
+    if(sab>=1000){ if(/^20\d\d$/.test(String(sab))) return null; sab=sab%1000; }   // 年号の行は除外／先頭に紛れた記号の数字は落とす
+    const rest=nums.slice(i+1);
+    while(rest.length>2 && rest[0]===0) rest.shift();     // 罫線の切れ端が「0」と読まれたものは飛ばす
+    first=rest[0]??null; final=rest[1]??null;
+  }
+  else if(tIdx>=0 && nums.length>=2){ first=nums[nums.length-2]; final=nums[nums.length-1]; }
+  else return null;
+  if(first!=null && first>40) first=null;
+  if(final!=null && final>60) final=null;
+  if(first==null && final==null) return null;   // 回答の枚数がひとつも取れない行（見出し・期生欄など）は使わない
+  if(/@|mail|期生|代理/i.test(raw)) return null; // メールアドレス・期生などの記入欄
+  // 日付ヒント（月・日の数字列。崩れていても並び順の手がかりにする）
+  const dateHint=(before.match(/\d+/g)||[]).join("");
+  return {dateHint, time, sab, first, final};
+}
+function snapTime(hh, mm, validTimes){
+  const t=`${String(hh).padStart(2,"0")}:${mm}`;
+  if(!validTimes||!validTimes.length||validTimes.includes(t)) return t;
+  const last=String(hh).slice(-1);
+  const c=validTimes.filter(v=>v.endsWith(":"+mm) && v[1]===last);
+  return c.length===1?c[0]:(validTimes.filter(v=>v.endsWith(":"+mm)).length===1?validTimes.find(v=>v.endsWith(":"+mm)):t);
+}
+// 読み取った行を公演の回に当てはめる
+// 表は日付順に1行ずつ並んでいるので、「順番」「日付・時刻の一致」「行の間隔（何行ぶん離れているか）」を合わせて最適な対応を探す
+function alignFormRows(rows, perfs){
+  const ord=rows.slice().sort((a,b)=>a.side-b.side||a.y-b.y);
+  const P=perfs.slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  const n=ord.length, k=P.length;
+  if(!n||!k) return {};
+  // 行の高さ（1行ぶんの間隔）を推定
+  const diffs=[];
+  for(let i=1;i<n;i++) if(ord[i].side===ord[i-1].side) diffs.push(ord[i].y-ord[i-1].y);
+  diffs.sort((a,b)=>a-b);
+  const pitch=diffs.length?diffs[Math.floor(diffs.length*0.3)]:0;
+  const sc=(r,p)=>{
+    const m=Number(p.date.slice(5,7)), d=Number(p.date.slice(8,10));
+    let v=0.5;
+    if(r.time){ v+= r.time===p.time?2:-2.5; }
+    const h=r.dateHint;
+    if(h){
+      if(h===`${m}${d}`) v+=3;
+      else if(h.startsWith(String(m))&&h.endsWith(String(d))) v+=2;
+      else if(h.endsWith(String(d))) v+=1;
+      else if(h.length>=2) v-=1;
+    }
+    return v;
+  };
+  // f[i][j] = 行iを回jに対応させたときの最高点（直前の対応からの「行数のずれ」に減点）
+  const f=Array.from({length:n},()=>new Float64Array(k).fill(-1e9));
+  const prev=Array.from({length:n},()=>new Int32Array(k*2).fill(-1));
+  let best=-1e9, bi=-1, bj=-1;
+  for(let i=0;i<n;i++) for(let j=0;j<k;j++){
+    const s0=sc(ord[i],P[j]); if(s0<=0) continue;
+    let v=s0, pi=-1, pj=-1;
+    for(let i2=0;i2<i;i2++) for(let j2=0;j2<j;j2++){
+      if(f[i2][j2]<=-1e8) continue;
+      let pen=0;
+      if(pitch>0 && ord[i2].side===ord[i].side){
+        const slots=Math.round((ord[i].y-ord[i2].y)/pitch);
+        pen=1.2*Math.abs(slots-(j-j2));
+      }
+      const t=f[i2][j2]+s0-pen;
+      if(t>v){ v=t; pi=i2; pj=j2; }
+    }
+    f[i][j]=v; prev[i][j*2]=pi; prev[i][j*2+1]=pj;
+    if(v>best){ best=v; bi=i; bj=j; }
+  }
+  const map={};
+  for(let i=bi,j=bj;i>=0&&j>=0;){
+    map[P[j].id]=ord[i];
+    const pi=prev[i][j*2], pj=prev[i][j*2+1]; i=pi; j=pj;
+  }
+  return map;
+}
+
+// ---------- 画面 ----------
+let _formOcr=null;
+function openFormOcrDialog(showId){
+  const show=DB.shows.find(s=>s.id===showId);
+  if(!(show.performances||[]).length){ alert("先に「＋ 回を追加」で公演の回を登録してください（公式の日程ページから取り込めます）。"); return; }
+  _formOcr={showId, map:null, imgUrl:null};
+  showDialog(`📷 申込み表から追加枚数 ─ ${esc(show.title)}`, `
+    <p class="muted">劇団から届いた「出演者団体席お申込み表」の写真を選んでください。各回の<b>一次回答・最終回答</b>の枚数を読み取り、
+    基本枠（${esc(baseCapText(show))}）に<b>上乗せする追加分（席種未定）</b>として登録します。読み取り結果は反映の前に確認・修正できます。</p>
+    <p class="muted">きれいに読むコツ：表全体が入るように真上から、影が入らない明るい場所で撮ってください。</p>
+    <div class="row" style="margin-top:8px">
+      <div class="grow"><label class="fld">申込み表の写真</label><input type="file" id="fo_file" accept="image/*" onchange="runFormOcr(this)"></div>
+    </div>
+    <div id="fo_status" class="muted" style="margin-top:8px"></div>
+    <div id="fo_body"></div>`);
+}
+async function runFormOcr(input){
+  const file=input.files[0]; if(!file) return;
+  const show=DB.shows.find(s=>s.id===_formOcr.showId);
+  const st=document.getElementById("fo_status"), setSt=m=>{ if(st) st.textContent=m; };
+  document.getElementById("fo_body").innerHTML="";
+  setSt("読み取りの準備中…（初回は少し時間がかかります）");
+  if(!(await loadTesseract())){ setSt(""); alert("読み取りライブラリを読み込めませんでした。インターネット接続をご確認ください。"); return; }
+  let worker;
+  try{
+    const perfs=show.performances.filter(p=>!p.blocked);
+    const validTimes=[...new Set(perfs.map(p=>p.time))];
+    worker=await Tesseract.createWorker("jpn");
+    await worker.setParameters({ tessedit_pageseg_mode:"6" });
+    // 罫線の消し方を変えて2回読み、良い方を使う（まっすぐな写真向き／少し傾いた写真向き）
+    const passes=[{gap:0,tol:0},{gap:2,tol:1}], maps=[];
+    for(let i=0;i<passes.length;i++){
+      setSt(`写真を読み取っています… ${i+1}/${passes.length}（1回30秒ほどかかることがあります）`);
+      const cv=await formPrepCanvas(file, passes[i]);
+      const {data}=await worker.recognize(cv, {}, {text:true, tsv:true});
+      maps.push(alignFormRows(parseFormTsv(data.tsv||"", cv.width, validTimes), perfs));
+    }
+    await worker.terminate(); worker=null;
+    _formOcr.map=mergeFormMaps(maps, perfs);
+    if(_formOcr.imgUrl) URL.revokeObjectURL(_formOcr.imgUrl);
+    _formOcr.imgUrl=URL.createObjectURL(file);
+    setSt("");
+    const dlg=document.getElementById("dlg"); if(dlg){ dlg.style.maxWidth="1180px"; dlg.style.width="96vw"; }   // 表と写真を横に並べて見比べられるように
+    renderFormOcrTable();
+  }catch(e){
+    setSt(""); try{ worker&&worker.terminate(); }catch(_){}
+    alert("読み取り中にエラーが発生しました："+(e.message||e));
+  }
+}
+function renderFormOcrTable(){
+  const show=DB.shows.find(s=>s.id===_formOcr.showId);
+  const col=document.querySelector('#dlg input[name="fo_col"]:checked')?.value||"final";
+  const perfs=show.performances.slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  const read=Object.keys(_formOcr.map||{}).length;
+  // 最終回答がほとんどの行で読めている＝最終回答が出ている表。その場合、最終が読めなかった行は「読み取り失敗」として空欄にする
+  const vals=Object.values(_formOcr.map||{});
+  const finalOut=vals.length&&vals.filter(r=>r.final!=null).length/vals.length>=0.5;
+  const rows=perfs.map(p=>{
+    const r=_formOcr.map[p.id];
+    const pick=!r?null:col==="final"?(finalOut?r.final:(r.final??r.first)):r.first;
+    const cur=Number(p.extraCap)||0;
+    const val=pick!=null?pick:(p.blocked?"":(cur||""));
+    const odd=r && r.first!=null && r.final!=null && r.final<r.first;   // 最終回答が一次回答より少ないのは読み違いの可能性
+    const stTag=p.blocked?`<span class="tag blocked">取次不可</span>`
+      :r?.conflict?`<span class="tag st-ng" title="もう一度の読み取りでは 一次/最終＝${esc(r.conflict)}">⚠読み違いかも（別の読み ${esc(r.conflict)}）</span>`
+      :odd?`<span class="tag st-ng">⚠最終が一次より少ない</span>`
+      :!r?`<span class="tag st-ng" title="申込み表にない回（友の会優先・新人公演など）なら、空欄のままで大丈夫です">⚠読み取れず／表にない回</span>`
+      :((col==="final"&&finalOut&&r.final==null)||(col==="first"&&r.first==null))?`<span class="tag st-ng">⚠枚数を読めず</span>`
+      :(r.final==null||r.first==null)?`<span class="tag st-pending">一部のみ</span>`
+      :`<span class="tag st-ok">✓</span>`;
+    const warn=!p.blocked&&(pick==null||r?.conflict||odd);
+    return `<tr${warn?' style="background:#fff6f4"':""}>
+      <td><b>${perfShort(p)}</b></td>
+      <td class="muted">${esc(Object.entries(p.classCaps||{}).map(([c,n])=>`${c}${n}`).join("・")||(p.capacity!=null&&!p.classCaps?`${p.capacity-cur}`:"未設定"))}</td>
+      <td style="text-align:center">${r?.first??"—"}</td>
+      <td style="text-align:center">${r?.final??"—"}</td>
+      <td><input type="number" class="fo-in" data-perf="${p.id}" min="0" value="${val}" style="width:72px" ${p.blocked?"disabled":""}></td>
+      <td class="muted" style="text-align:center">${cur||"—"}</td>
+      <td>${stTag}</td>
+    </tr>`;
+  }).join("");
+  document.getElementById("fo_body").innerHTML=`
+    <div class="notice ${read?"info":"warn"}" style="margin-top:8px">${read
+      ?`${perfs.filter(p=>!p.blocked).length}回のうち <b>${read}回</b> の枚数を読み取りました。<b>写真と見比べて</b>、違うところ・「⚠」の回は「追加枚数」の欄を直してください。`
+      :`表の数字を読み取れませんでした。写真を撮り直すか、下の「追加枚数」の欄に直接入力してください。`}</div>
+    <div class="row" style="margin:6px 0">
+      <label style="font-size:13px"><input type="radio" name="fo_col" value="final" ${col==="final"?"checked":""} onchange="renderFormOcrTable()"> 最終回答を使う</label>
+      <label style="font-size:13px"><input type="radio" name="fo_col" value="first" ${col==="first"?"checked":""} onchange="renderFormOcrTable()"> 一次回答を使う</label>
+      <span class="muted">（最終回答がまだ出ていない表なら、一次回答の数を使います）</span>
+    </div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start">
+      <div style="flex:1 1 380px;max-height:460px;overflow:auto;border:1px solid var(--line);border-radius:8px">
+        <table class="list" style="font-size:13px"><thead><tr><th>回</th><th>基本枠</th><th>一次</th><th>最終</th><th>追加枚数</th><th>今の追加</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      </div>
+      ${_formOcr.imgUrl?`<div style="flex:1 1 300px;max-height:460px;overflow:auto;border:1px solid var(--line);border-radius:8px"><img src="${_formOcr.imgUrl}" style="width:100%;display:block" alt="申込み表"></div>`:""}
+    </div>
+    <p class="muted" style="margin-top:6px">「追加枚数」は基本枠への上乗せ分です（席種未定として登録）。反映すると、その回の追加分は<b>この数に置き換わります</b>（足し算ではありません）。空欄の回は今のままです。</p>
+    <div class="flex" style="margin-top:10px;justify-content:flex-end">
+      <button class="btn ghost" onclick="closeDialog()">キャンセル</button>
+      <button class="btn" onclick="applyFormOcr()">この枚数で反映</button>
+    </div>`;
+}
+function applyFormOcr(){
+  const show=DB.shows.find(s=>s.id===_formOcr.showId);
+  let n=0, filled=0;
+  document.querySelectorAll("#dlg .fo-in").forEach(i=>{
+    if(i.disabled || i.value==="") return;
+    const p=findPerf(show, i.dataset.perf); if(!p) return;
+    if(!hasCapSet(p)){ applyBaseCap(show,p); filled++; }   // 未設定の回はまず基本枠を入れる
+    setExtraCap(show, p, Number(i.value));
+    n++;
+  });
+  if(_formOcr.imgUrl) URL.revokeObjectURL(_formOcr.imgUrl);
+  _formOcr=null;
+  closeDialog(); rerender();
+  alert(`${n}回の追加枚数を反映しました。${filled?`\n（付与枚数が未設定だった${filled}回には基本枠も入れました）`:""}\n席種が決まったら、公演タブの「✎ 席種別に入力」で席種に振り分けてください。`);
+}
+// 2通りの読み取り結果をまとめる：日付・時刻がきちんと合った行が多い方を主に使い、
+// もう一方も同じくらい良ければ、読めなかった回を補い、食い違う回は「要確認」にする
+function formMapQuality(map, perfs){
+  let q=0;
+  for(const p of perfs){ const r=map[p.id]; if(!r) continue;
+    const m=Number(p.date.slice(5,7)), d=Number(p.date.slice(8,10));
+    if(r.time===p.time && r.dateHint===`${m}${d}`) q+=1; else if(r.time===p.time) q+=0.4; }
+  return q;
+}
+function mergeFormMaps(maps, perfs){
+  const scored=maps.map(m=>({m, q:formMapQuality(m,perfs)})).sort((a,b)=>b.q-a.q);
+  const main=scored[0], sub=scored.slice(1).find(x=>x.q>=main.q*0.8);
+  const out={};
+  for(const p of perfs){
+    const a=main.m[p.id], b=sub?.m[p.id];
+    if(a && b && a.final!=null && b.final!=null && (a.final!==b.final || (a.first!=null&&b.first!=null&&a.first!==b.first)))
+      out[p.id]=Object.assign({}, a, {conflict:`${b.first??"?"}/${b.final??"?"}`});
+    else if(a && (a.final!=null || !b)) out[p.id]=a;
+    else if(b) out[p.id]=b;
+    else if(a) out[p.id]=a;
+  }
+  return out;
+}
+
 </script>
 
 <script>
