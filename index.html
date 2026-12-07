@@ -411,12 +411,14 @@ CERCLE Mi-Sol-La
 会携帯
 ({会携帯}）`;
 
+const DEFAULT_ENTERED_BY = ["お申し込みフォーム","田中麻夕子","田村麻衣","美空真瑠"];
 function defaults(){
   return {
     people: [], shows: [], applications: [], customTheaters: [],
     settings: {
       weights: {guest:100, student:90, staff:80, family:70, member:40, other:20, year:5, supportDiv:1000, bday:15, bdayRange:7, premiere:30, kaisoken:0, merchPer100:1},
-      template: DEFAULT_TEMPLATE
+      template: DEFAULT_TEMPLATE,
+      enteredByOptions: DEFAULT_ENTERED_BY.slice()
     }
   };
 }
@@ -1700,14 +1702,15 @@ function renderApps(){
       <td>${appStatusSummary(a)}</td>
       <td>${a.support?yen(a.support):"<span class='muted'>−</span>"}</td>
       <td class="muted">${esc(a.receivedAt||"")}</td>
+      <td style="font-size:12px">${appMetaHtml(a)||"<span class='muted'>−</span>"}${a.note?`<br><span class="muted">${esc(a.note)}</span>`:""}</td>
       <td class="no-print" style="white-space:nowrap">
         <button class="btn mini ghost" onclick="openAppDialog('${a.id}')">編集</button>
         <button class="btn mini danger" onclick="deleteApp('${a.id}')">削除</button></td>
     </tr>`;
   }).join("");
   document.getElementById("appsTable").innerHTML=
-    `<tr><th>お名前</th><th>公演</th><th>申込内容と状況</th><th>サポート代</th><th>受付日</th><th class="no-print"></th></tr>`+
-    (rows||`<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">申込がまだありません。「LINEテキスト貼り付け」か「フォームで入力」からどうぞ。</td></tr>`);
+    `<tr><th>お名前</th><th>公演</th><th>申込内容と状況</th><th>サポート代</th><th>受付日</th><th>備考（入力者・紹介者）</th><th class="no-print"></th></tr>`+
+    (rows||`<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">申込がまだありません。「LINEテキスト貼り付け」か「フォームで入力」からどうぞ。</td></tr>`);
 }
 function deleteApp(id){
   if(!confirm("この申込を削除しますか？")) return;
@@ -1734,11 +1737,14 @@ function parsePaste(){
   const show=DB.shows.find(s=>s.id===showId);
   const text=document.getElementById("pp_text").value;
   const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
-  const parsed={showId, name:"", phone:"", support:"", bank:"", entries:[]};
+  const parsed={showId, name:"", phone:"", support:"", bank:"", referrer:"", entries:[]};
   const phoneRe=/(0\d{1,3})[-ー−‐]?(\d{2,4})[-ー−‐]?(\d{3,4})/;
   const dateRe=/(\d{1,2})\s*月\s*(\d{1,2})\s*日/;
   const bankKw=/(銀行|信用金庫|信金|ゆうちょ|農協|JA|支店|普通|当座|口座|記号|番号)/;
   for(const line of lines){
+    // 紹介者（「紹介者：〇〇」「〇〇さんの紹介」）
+    let rm=line.match(/紹介者?\s*[:：]\s*(.+)/)||line.match(/^(.+?)(?:さん|様)?の紹介/);
+    if(rm){ parsed.referrer=rm[1].replace(/(さん|様)$/,"").trim(); continue; }
     // 名前
     let m=line.match(/(?:代表者名?|お名前|氏名|名前)\s*[:：]?\s*(.+)/);
     if(m && !parsed.name){ parsed.name=m[1].replace(/様$/,"").trim(); continue; }
@@ -1799,6 +1805,7 @@ function openExcelAppDialog(){
     <div class="row">
       <div><label class="fld">対象公演</label><select id="ax_show" onchange="analyzeAppSheet()">${DB.shows.map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join("")}</select></div>
       <div class="grow"><label class="fld">ファイル（.xlsx / .xlsm / .csv）</label><input type="file" id="ax_file" accept=".xlsx,.xlsm,.xls,.csv" onchange="loadAppExcel(this)"></div>
+      <div><label class="fld">入力者 *</label>${enteredBySelectHtml("ax_by","お申し込みフォーム")}</div>
     </div>
     <div id="ax_body"></div>`);
 }
@@ -1915,6 +1922,8 @@ function analyzeAppSheet(){
   const cPhone=head.findIndex(c=>/携帯|電話/.test(String(c)));
   const cHenka=head.findIndex(c=>/振替/.test(String(c)));
   const cBiko=head.findIndex(c=>/備考|その他.*記入|お伝えしたい/.test(String(c)));
+  const cRef=head.findIndex(c=>/紹介/.test(String(c)));
+  const cBy=head.findIndex(c=>/入力者/.test(String(c)));
   // 公演回の列を解析して既存の回にマッチ
   const perfCols=[];
   head.forEach((c,i)=>{
@@ -1954,13 +1963,14 @@ function analyzeAppSheet(){
     }
     if(found.length>=3){ caps.push(...found); break; }
   }
-  appXlsCtx.parsed={rows, headerRow, cName, cPhone, cHenka, cBiko, perfCols, caps, showId:show.id};
+  appXlsCtx.parsed={rows, headerRow, cName, cPhone, cHenka, cBiko, cRef, cBy, perfCols, caps, showId:show.id};
   const sokenCols=perfCols.filter(pc=>pc.dup&&pc.soken);
   const skippedDup=perfCols.filter(pc=>pc.dup&&!pc.soken);
   const unmatchedCols=perfCols.filter(pc=>!pc.perfId && !pc.dup);
   document.getElementById("ax_body").innerHTML=`
     <div class="notice info" style="margin-top:8px">
       シート「${esc(sheet)}」：申込者 ${n}名（名簿と一致 ${matched}名／名簿外 ${n-matched}名は「その他」として名簿に追加されます）<br>
+      ${[cBy>=0?"入力者":"",cRef>=0?"紹介者":"",cBiko>=0?"備考":""].filter(Boolean).length?`「${[cBy>=0?"入力者":"",cRef>=0?"紹介者":"",cBiko>=0?"備考":""].filter(Boolean).join("・")}」の列も読み込みます${cBy>=0?"（入力者が空欄の行は下で選んだ入力者になります）":""}<br>`:""}
       公演回の列 ${perfCols.length}件${unmatchedCols.length?`（うち未登録の回 ${unmatchedCols.length}件）`:""}${sokenCols.length?`　🎌同日時の2列目 ${sokenCols.length}件は総見枠（${sokenCols.map(pc=>esc(pc.sokenName)).join("・")}）として取り込みます`:""}${skippedDup.length?`　⚠同じ日時の重複列 ${skippedDup.length}件は取り込みません（公演タブの🎌で回に総見を設定すると取り込めます）`:""}${caps.length?`　／　付与枚数データ ${caps.length}回ぶんを検出`:""}
     </div>
     ${wb.SheetNames.length>1?`<div class="row"><div><label class="fld">読み込むシート</label><select onchange="appXlsCtx.sheet=this.value;appXlsCtx.headerRow=0;analyzeAppSheet()">${wb.SheetNames.map(sn=>`<option ${sn===sheet?"selected":""}>${esc(sn)}</option>`).join("")}</select></div></div>`:""}
@@ -1976,6 +1986,9 @@ function analyzeAppSheet(){
 }
 function runAppImport(){
   const ctx=appXlsCtx?.parsed; if(!ctx) return;
+  const enteredBy=readEnteredBy("ax_by");
+  if(!enteredBy){ alert("入力者を選んでください（一覧にない場合は「その他（手入力）」）"); return; }
+  rememberEnteredBy(enteredBy);
   const show=DB.shows.find(s=>s.id===ctx.showId);
   const autoPerf=document.getElementById("ax_autoPerf")?.checked;
   // 未登録の回を自動追加
@@ -2043,12 +2056,20 @@ function runAppImport(){
     let note="";
     if(ctx.cHenka>=0 && r[ctx.cHenka]) note+="🔁振替可: "+String(r[ctx.cHenka]).replace(/\s+/g," ").trim().slice(0,120);
     if(ctx.cBiko>=0 && r[ctx.cBiko]) note+=(note?" ／ ":"")+"📝"+String(r[ctx.cBiko]).replace(/\s+/g," ").trim().slice(0,150);
+    const rowBy=(ctx.cBy>=0?String(r[ctx.cBy]??"").replace(/\s+/g," ").trim().slice(0,40):"")||enteredBy;
+    if(rowBy!==enteredBy) rememberEnteredBy(rowBy,true);
+    const referrer=ctx.cRef>=0?String(r[ctx.cRef]??"").replace(/\s+/g," ").trim().slice(0,60):"";
     let a=DB.applications.find(x=>x.showId===show.id && x.personId===person.id);
     if(!a){
       a={id:uid(), showId:show.id, personId:person.id, name:person.name, phone:phone||person.phone||"",
-         support:0, bank:person.bank||"", note:note||"Excel取込", receivedAt:todayIso, entries:[]};
+         support:0, bank:person.bank||"", note:note||"Excel取込", receivedAt:todayIso, entries:[],
+         enteredBy:rowBy, referrer};
       DB.applications.push(a); newApps++;
-    }else{ updApps++; if(note) a.note=note; }
+    }else{
+      updApps++; if(note) a.note=note;
+      if(referrer) a.referrer=referrer;
+      if(!a.enteredBy) a.enteredBy=rowBy; else if(a.enteredBy!==rowBy){ a.updatedBy=rowBy; a.updatedAt=todayIso; }
+    }
     for(const w of wants){
       const en=a.entries.find(e=>e.perfId===w.perfId && !!e.soken===!!w.soken);
       if(en){
@@ -2074,6 +2095,43 @@ function runAppImport(){
   if(newPeople) msg+=`\n名簿外の方 ${newPeople}名を「その他」として名簿に追加しました`;
   if(warns.length) msg+=`\n\n⚠ 確定済みでシートと違うもの ${warns.length}件（自動では変えていません。振り分けタブでご確認ください）\n・`+warns.slice(0,15).join("\n・")+(warns.length>15?`\n…ほか${warns.length-15}件`:"");
   alert(msg);
+}
+
+/* ---------- 入力者・紹介者 ---------- */
+function enteredByOptions(){
+  const o=DB.settings&&DB.settings.enteredByOptions;
+  return Array.isArray(o)&&o.length?o:DEFAULT_ENTERED_BY.slice();
+}
+function lastEnteredBy(){ try{ return localStorage.getItem("tsugi_enteredBy")||""; }catch(e){ return ""; } }
+// 選んだ入力者をこの端末に記憶し、手入力の新しい名前はプルダウンの選択肢にも追加する
+function rememberEnteredBy(v, optionOnly){
+  v=String(v||"").trim(); if(!v) return;
+  if(!optionOnly) try{ localStorage.setItem("tsugi_enteredBy", v); }catch(e){}
+  const o=enteredByOptions();
+  if(!o.includes(v)) DB.settings.enteredByOptions=o.concat(v);
+}
+// プルダウン＋「その他（手入力）」
+function enteredBySelectHtml(idp, current){
+  const opts=enteredByOptions(), cur=String(current||"");
+  const isOther=!!cur && !opts.includes(cur);
+  return `<select id="${idp}_sel" onchange="document.getElementById('${idp}_txt').style.display=this.value==='__other'?'':'none';if(this.value==='__other')document.getElementById('${idp}_txt').focus()">
+      <option value="">（選択してください）</option>
+      ${opts.map(o=>`<option value="${esc(o)}" ${o===cur?"selected":""}>${esc(o)}</option>`).join("")}
+      <option value="__other" ${isOther?"selected":""}>その他（手入力）</option>
+    </select>
+    <input type="text" id="${idp}_txt" placeholder="入力者名を手入力" value="${isOther?esc(cur):""}" style="${isOther?"":"display:none;"}margin-top:4px">`;
+}
+function readEnteredBy(idp){
+  const sel=document.getElementById(idp+"_sel"); if(!sel) return "";
+  return sel.value==="__other" ? document.getElementById(idp+"_txt").value.trim() : sel.value;
+}
+// 一覧・振り分け画面に出す「入力者／更新者／紹介者」の短い表示
+function appMetaHtml(a){
+  const parts=[];
+  if(a.enteredBy) parts.push(`✍ 入力：${esc(a.enteredBy)}`);
+  if(a.updatedBy && a.updatedBy!==a.enteredBy) parts.push(`更新：${esc(a.updatedBy)}${a.updatedAt?`（${esc(a.updatedAt)}）`:""}`);
+  if(a.referrer) parts.push(`🤝 紹介：${esc(a.referrer)}`);
+  return parts.join("　");
 }
 
 /* ---------- 申込フォーム ---------- */
@@ -2122,6 +2180,11 @@ function openAppDialog(id, parsed){
       <div class="grow"><label class="fld">返金時の口座情報</label><input type="text" id="af_bank" value="${esc(a?.bank||parsed?.bank||"")}"></div>
     </div>
     <div class="row" style="margin-top:10px">
+      <div><label class="fld">入力者 *</label>${enteredBySelectHtml("af_by", a?(a.enteredBy||""):(parsed?.enteredBy||lastEnteredBy()))}</div>
+      ${a?`<div><label class="fld">今回の編集者</label>${enteredBySelectHtml("af_upd", lastEnteredBy())}</div>`:""}
+      <div class="grow"><label class="fld">紹介者（いれば）</label><input type="text" id="af_referrer" list="peopleDatalist" placeholder="名簿から選ぶか手入力" value="${esc(a?.referrer||parsed?.referrer||"")}"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
       <div class="grow"><label class="fld">メモ</label><input type="text" id="af_note" value="${esc(a?.note||"")}"></div>
     </div>
     <div class="flex" style="margin-top:14px;justify-content:flex-end">
@@ -2137,17 +2200,42 @@ function addEntryRow(){
   const show=DB.shows.find(s=>s.id===document.getElementById("af_show").value);
   document.getElementById("af_entries").insertAdjacentHTML("beforeend", entryRowHtml(show,{}));
 }
+// 代表者名の照合：スペース（全角・半角・なし）や「様」の有無を無視して一致を探す
+function findPersonByName(name){
+  const nk=nameKey(name);
+  if(!nk) return null;
+  return DB.people.find(x=>nameKey(x.name)===nk)||null;
+}
+// 一致がないときの候補（姓だけ・名前の一部・ふりがなの一部で検索）
+function personCandidates(name){
+  const nk=nameKey(name), kk=kanaKey(name);
+  if(!nk) return [];
+  return DB.people.filter(x=>nameKey(x.name).includes(nk)||(x.kana&&kk&&kanaKey(x.kana).includes(kk))).slice(0,8);
+}
+function pickPerson(id){
+  const p=DB.people.find(x=>x.id===id);
+  if(!p) return;
+  document.getElementById("af_name").value=p.name;
+  const ph=document.getElementById("af_phone");
+  if(ph&&!ph.value&&p.phone) ph.value=p.phone;
+  matchPersonHint();
+}
 function matchPersonHint(){
   const name=document.getElementById("af_name").value.trim();
   const hint=document.getElementById("af_personHint");
-  const p=DB.people.find(x=>x.name===name);
   if(!name){ hint.textContent=""; return; }
-  if(p) hint.innerHTML=`✓ 名簿と一致：<b>${TYPE_LABEL[p.type]}</b>${p.type==="member"?`・在籍${fcYears(p)}年`:""}`;
+  const p=findPersonByName(name);
+  if(p){ hint.innerHTML=`✓ 名簿と一致：<b>${esc(p.name)}</b>（${TYPE_LABEL[p.type]}${p.type==="member"?`・在籍${fcYears(p)}年`:""}）`; return; }
+  const cands=personCandidates(name);
+  if(cands.length) hint.innerHTML=`名簿の候補（タップで選択）：`+cands.map(c=>`<button type="button" class="btn mini ghost" style="margin:2px" onclick="pickPerson('${c.id}')">${esc(c.name)}・${TYPE_LABEL[c.type]}</button>`).join("");
   else hint.innerHTML=`<span style="color:var(--warn)">名簿に見つかりません → 保存時に「その他」として新規登録します</span>`;
 }
 function saveApp(id){
   const name=document.getElementById("af_name").value.trim();
   if(!name){ alert("代表者名を入力してください"); return; }
+  const enteredBy=readEnteredBy("af_by");
+  if(!enteredBy){ alert("入力者を選んでください（一覧にない場合は「その他（手入力）」）"); return; }
+  const updatedBy=id?readEnteredBy("af_upd"):"";
   const showId=document.getElementById("af_show").value;
   const entryEls=[...document.querySelectorAll("#dlg .app-entry")];
   const newEntries=entryEls.map(r=>{
@@ -2157,8 +2245,10 @@ function saveApp(id){
       count:Number(r.querySelector(".ae_count").value)||1 };
   }).filter(e=>e.perfId);
   if(!newEntries.length){ alert("公演回を1つ以上選んでください"); return; }
-  let person=DB.people.find(p=>p.name===name);
+  let person=findPersonByName(name);
   if(!person){
+    const cands=personCandidates(name);
+    if(cands.length && !confirm(`「${name}」は名簿に完全には一致しません。\n候補：${cands.map(c=>c.name).join("、")}\n\n候補から選ぶ場合は「キャンセル」を押して候補をタップしてください。\n新しい人として「その他」で登録する場合は「OK」を押してください。`)) return;
     person={id:uid(), name, type:"other", years:{}, bonus:0, phone:document.getElementById("af_phone").value.trim(), note:"申込から自動登録"};
     DB.people.push(person);
   }
@@ -2166,12 +2256,17 @@ function saveApp(id){
   let a=id?DB.applications.find(x=>x.id===id):DB.applications.find(x=>x.showId===showId && x.personId===person.id);
   if(!id && a) alert(`${name}様はこの公演に申込済みのため、既存の申込に統合します。`);
   if(!a) a={id:uid(), entries:[]};
-  a.showId=showId; a.personId=person.id; a.name=name;
+  a.showId=showId; a.personId=person.id; a.name=person.name;
   a.phone=document.getElementById("af_phone").value.trim();
   a.support=Number(document.getElementById("af_support").value)||0;
   a.bank=document.getElementById("af_bank").value.trim();
   a.note=document.getElementById("af_note").value.trim();
   a.receivedAt=document.getElementById("af_received").value;
+  a.enteredBy=enteredBy;
+  a.referrer=document.getElementById("af_referrer").value.trim();
+  if(id && updatedBy){ a.updatedBy=updatedBy; a.updatedAt=new Date().toISOString().slice(0,10); }
+  if(id){ rememberEnteredBy(enteredBy,true); if(updatedBy) rememberEnteredBy(updatedBy); }
+  else rememberEnteredBy(enteredBy);
   // 既存エントリの状態は perfId＋枠（一般/総見）が同じなら引き継ぐ
   a.entries=newEntries.map(ne=>{
     const old=(a.entries||[]).find(o=>o.perfId===ne.perfId && !!o.soken===!!ne.soken);
@@ -2851,7 +2946,7 @@ function allocDetailHtml(show,p){
     const rowChk=viaTransfer?"":`<input type="checkbox" class="chk alloc-row-chk" data-app="${app.id}" data-en="${en.id}">`;
     return `<tr>
       <td class="no-print" style="text-align:center">${rowChk}</td>
-      <td><b>${esc(personName(app))}</b> ${personTag(app)} ${badge}${en.soken?` <span class="tag" style="background:#e8f0e4;color:#2e6b3a">🎌${esc(sokenOf(p)?.name||"総見")}</span>`:""}${sokenHistoryBadge(app.personId)}${app.note?`<br><span class="muted">${esc(app.note)}</span>`:""}
+      <td><b>${esc(personName(app))}</b> ${personTag(app)} ${badge}${en.soken?` <span class="tag" style="background:#e8f0e4;color:#2e6b3a">🎌${esc(sokenOf(p)?.name||"総見")}</span>`:""}${sokenHistoryBadge(app.personId)}${app.note?`<br><span class="muted">${esc(app.note)}</span>`:""}${appMetaHtml(app)?`<br><span class="muted" style="font-size:11px">${appMetaHtml(app)}</span>`:""}
         ${confirmedOthers.length?`<br><span style="font-size:11px;color:var(--ok)">✅済: ${confirmedOthers.join("・")}</span>`:""}
         ${otherReqs.length?`<br><span style="font-size:11px;color:var(--info)">📅他の希望: ${otherReqs.join("・")}</span>`:""}</td>
       <td style="text-align:center">${countEditable
