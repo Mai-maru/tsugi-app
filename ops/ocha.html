@@ -530,12 +530,13 @@ function renderApps(){
   </div>
   <div class="card">
     <div class="flex">
-      <button class="btn" onclick="openImportDialog()">📥 フォーム回答Excelを取り込む</button>
+      <button class="btn" onclick="openImportDialog()">📥 フォーム回答を取り込む</button>
+      ${ev.sheetUrl?`<button class="btn sub" onclick="openImportDialog(true)" title="保存してあるスプレッドシートから最新の回答を読み込みます">🔄 スプレッドシートの最新を取り込む</button>`:""}
       <button class="btn ghost" onclick="openAppDialog()">＋ 申込を手入力</button>
       <button class="btn ghost" onclick="openAppDialog(null,'visitor')">＋ ご見学者を追加</button>
       <button class="btn ghost" onclick="exportRoster()">🖨 参加者名簿Excel</button>
     </div>
-    <p class="muted" style="margin-top:6px">Googleフォームの回答シートを「ファイル → ダウンロード → Microsoft Excel」で保存して取り込みます。再取込しても重複せず、入金・連席などの設定は残ります。</p>
+    <p class="muted" style="margin-top:6px">Googleフォームの回答スプレッドシートのURLを貼るだけで取り込めます（Excelファイルからも取り込めます）。再取込しても重複せず、入金・連席などの設定は残ります。</p>
   </div>
   ${sameApplicantSuggestions().map(x=>`<div class="card" style="border-color:var(--ng)"><b>👥 同じ方からの追加申込のようです</b>（名前・電話・メールが一致）
       <div class="flex" style="margin-top:6px"><span><b>${esc(x.dst.name)}</b>様 ${esc((x.dst.receivedAt||"").slice(5,10))}・${headcount(x.dst)}名 ⇐ <b>${esc(x.src.name)}</b>様 ${esc((x.src.receivedAt||"").slice(5,10))}・${headcount(x.src)}名（同伴：${(x.src.companions||[]).map(c=>esc(c.name)).join("、")||"なし"}）</span>
@@ -733,16 +734,72 @@ function parseExtraPeople(text){
   return out.filter(p=>p.name);
 }
 let importCtx=null;
-function openImportDialog(){
-  if(typeof XLSX==="undefined"){ notify("Excel読み込み用ライブラリが読み込めていません。再読み込みしてください。"); return; }
-  showDialog("フォーム回答Excelの取り込み", `
-    <p class="muted">取り込み先：<b>${esc(curEvent().title)}</b></p>
-    <input type="file" id="imp_file" accept=".xlsx,.xls,.csv" onchange="loadImportFile(this)" style="margin:8px 0">
+function openImportDialog(autoFetch){
+  if(typeof XLSX==="undefined"){ notify("読み込み用ライブラリが読み込めていません。再読み込みしてください。"); return; }
+  const ev=curEvent();
+  showDialog("フォーム回答の取り込み", `
+    <p class="muted">取り込み先：<b>${esc(ev.title)}</b></p>
+    <label class="fld" style="display:block;margin-top:8px"><b>① スプレッドシートから（おすすめ）</b></label>
+    <p class="muted" style="margin:2px 0 6px">Googleフォームの回答スプレッドシートのURLを貼って「最新を読み込む」。共有設定は「リンクを知っている全員（閲覧者）」にしてください。URLはこのお茶会に保存されるので、次からはボタンを押すだけです。</p>
+    <div class="flex" style="flex-wrap:nowrap">
+      <input type="text" id="imp_url" value="${esc(ev.sheetUrl||"")}" placeholder="https://docs.google.com/spreadsheets/d/…/edit" style="flex:1;min-width:0">
+      <button class="btn" id="imp_fetch" onclick="loadImportSheet()">🔄 最新を読み込む</button>
+    </div>
+    <label class="fld" style="display:block;margin-top:12px"><b>② Excelファイルから</b></label>
+    <input type="file" id="imp_file" accept=".xlsx,.xls,.csv" onchange="loadImportFile(this)" style="margin:4px 0 8px">
     <div id="imp_preview"></div>
     <div class="flex" style="margin-top:12px;justify-content:flex-end">
       <button class="btn ghost" onclick="closeDialog()">キャンセル</button>
       <button class="btn" id="imp_go" style="display:none" onclick="runImport()">この内容で取り込む</button>
     </div>`);
+  if(autoFetch && ev.sheetUrl) loadImportSheet();
+}
+/* ---------- スプレッドシート（URL）から読み込む ---------- */
+function sheetIdOf(url){ const m=String(url||"").match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,})/); return m?m[1]:null; }
+function sheetGidOf(url){ const m=String(url||"").match(/[#&?]gid=(\d+)/); return m?m[1]:null; }
+function looksLikeHtml(text){ return /<html|<!DOCTYPE/i.test(String(text).slice(0,500)); }
+async function fetchSheetWorkbook(url){
+  const id=sheetIdOf(url);
+  if(!id) throw new Error("スプレッドシートのURLではないようです（docs.google.com/spreadsheets/d/… の形のURLを貼り付けてください）");
+  const bust="&_t="+Date.now();
+  // ① ブック全体を Excel 形式で取得（日付などがそのまま読める）
+  try{
+    const r=await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx${bust}`,{cache:"no-store"});
+    if(r.ok){
+      const buf=await r.arrayBuffer();
+      if(!looksLikeHtml(new TextDecoder().decode(buf.slice(0,300)))) return XLSX.read(new Uint8Array(buf),{type:"array",cellDates:true});
+    }
+  }catch(e){ /* ブラウザの制限で取れないときは②へ */ }
+  // ② タブ単位で CSV 取得（URLで開いていたタブ → いちばん左のタブ）
+  const gid=sheetGidOf(url), tries=[];
+  if(gid) tries.push(`gid=${gid}`);
+  tries.push("");
+  let denied=false, lastErr=null;
+  for(const q of tries){
+    try{
+      const r=await fetch(`https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1${q?"&"+q:""}${bust}`,{cache:"no-store"});
+      const text=await r.text();
+      if(!r.ok||looksLikeHtml(text)){ denied=true; continue; }
+      if(!text.trim()) continue;
+      return XLSX.read(text,{type:"string",raw:true});
+    }catch(e){ lastErr=e; }
+  }
+  if(denied) throw new Error("スプレッドシートを開けませんでした。共有設定が「リンクを知っている全員（閲覧者）」になっているかご確認ください。");
+  throw new Error("スプレッドシートに接続できませんでした。インターネット接続を確認して、もう一度お試しください。"+(lastErr?`（${lastErr.message}）`:""));
+}
+async function loadImportSheet(){
+  const url=document.getElementById("imp_url").value.trim();
+  const pv=document.getElementById("imp_preview"), btn=document.getElementById("imp_fetch");
+  document.getElementById("imp_go").style.display="none";
+  if(!url){ pv.innerHTML=`<div class="notice warn">スプレッドシートのURLを入力してください。</div>`; return; }
+  btn.disabled=true; pv.innerHTML=`<p class="muted">スプレッドシートを読み込んでいます…</p>`;
+  try{
+    const wb=await fetchSheetWorkbook(url);
+    const ev=curEvent(); if(ev && ev.sheetUrl!==url){ ev.sheetUrl=url; save(); }   // このお茶会にURLを記憶
+    analyzeImportWorkbook(wb, `🔄 ${new Date().toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})} 時点のスプレッドシートの内容です。`);
+  }catch(e){
+    pv.innerHTML=`<div class="notice warn">${esc(e.message)}</div>`;
+  }finally{ btn.disabled=false; }
 }
 function detectColumns(head){
   const H=head.map(h=>String(h??"").normalize("NFKC"));
@@ -777,8 +834,12 @@ function tsIso(v){
 function loadImportFile(input){
   const file=input.files[0]; if(!file) return;
   const rd=new FileReader();
-  rd.onload=e=>{
-    const wb=XLSX.read(new Uint8Array(e.target.result),{type:"array",cellDates:true});
+  rd.onload=e=>analyzeImportWorkbook(XLSX.read(new Uint8Array(e.target.result),{type:"array",cellDates:true}), "");
+  rd.readAsArrayBuffer(file);
+}
+// ブック（Excelファイル・スプレッドシート共通）から申込を読み取り、確認表示を出す
+function analyzeImportWorkbook(wb, sourceNote){
+  {
     let best=null;
     for(const sn of wb.SheetNames){
       const rows=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:""});
@@ -819,13 +880,12 @@ function loadImportFile(input){
     const warns=recs.filter(x=>x.countWarn);
     const extras=recs.filter(x=>x.extraRaw);
     importCtx={recs};
-    pv.innerHTML=`<div class="notice ok">シート「${esc(best.sn)}」から <b>${recs.length}件・${persons}名</b> を読み取りました（新規 ${newN}件 ／ 更新 ${recs.length-newN-mergedN}件${mergedN?` ／ 追加申込としてまとめ済み ${mergedN}件`:""}）。名簿と一致 ${matched}件。</div>
+    pv.innerHTML=`${sourceNote?`<p class="muted">${esc(sourceNote)}</p>`:""}<div class="notice ok">シート「${esc(best.sn)}」から <b>${recs.length}件・${persons}名</b> を読み取りました（新規 ${newN}件 ／ 更新 ${recs.length-newN-mergedN}件${mergedN?` ／ 追加申込としてまとめ済み ${mergedN}件`:""}）。名簿と一致 ${matched}件。</div>
       ${gone.length?`<div class="notice warn">前回取り込んだのに今回のファイルに無い申込が ${gone.length}件あります（${gone.map(a=>esc(a.name)).join("、")}）。自動では消さないので、必要なら一覧で「キャンセル」にしてください。</div>`:""}
       ${warns.length?`<div class="notice warn"><b>同伴人数と名前の数が合わない申込 ${warns.length}件</b>（取込後「人数要確認」で絞り込めます）<br>${warns.map(x=>`${esc(x.name)}様：${esc(x.countWarn)}`).join("<br>")}</div>`:""}
       ${extras.length?`<h3>「6人目以降」欄の読み取り結果</h3>${extras.map(x=>`<div class="muted" style="margin-bottom:6px"><b>${esc(x.name)}様</b>：「${esc(x.extraRaw)}」<br>→ ${x.companions.slice(5).map(c=>esc(c.name)+(c.kana?"（"+esc(c.kana)+"）":"")).join("、")||"読み取れず"}</div>`).join("")}<p class="muted">違っていたら取込後に「編集」で直せます。</p>`:""}`;
     document.getElementById("imp_go").style.display="";
-  };
-  rd.readAsArrayBuffer(file);
+  }
 }
 function runImport(){
   const recs=importCtx?.recs||[]; let add=0, upd=0;
