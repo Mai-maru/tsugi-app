@@ -80,6 +80,7 @@ table.list tr:hover td{background:#fdf6fa}
 .notice.warn{background:var(--warn-soft);color:#7a5a08}
 .notice.ok{background:var(--ok-soft);color:var(--ok)}
 .flex{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.perf-price{background:#e8f3ec;color:#2e6b3a;border:1px solid #b9dcc5;font-size:11px}
 .perf-label{background:#fff3d6;color:#8a5a00;border:1px solid #f0d9a0;font-size:11px}
 .dash-show{cursor:pointer;transition:transform .12s,box-shadow .12s}
 .dash-show:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(90,50,70,.14)}
@@ -1081,9 +1082,61 @@ function classOfSeat(theater, fi, row, num){
   return null; // 一律料金の劇場
 }
 // この公演の席種ごとの価格（旧データの ticketPrice 単一価格とも互換）
-function priceOf(show, cls){
+// perf を渡すと、その回だけの特別料金（貸切公演など）があればそちらを優先する
+function priceOf(show, cls, perf){
+  if(perf){
+    if(perf.prices && cls!=null && perf.prices[cls]!=null) return Number(perf.prices[cls]);
+    if(perf.ticketPrice!=null) return Number(perf.ticketPrice);
+    if(perf.prices) return null;   // 特別料金の回で、その席種の価格が未入力
+  }
   if(show?.prices && cls!=null && show.prices[cls]!=null) return Number(show.prices[cls]);
   return show?.ticketPrice!=null?Number(show.ticketPrice):null;
+}
+function hasPerfPrice(p){ return !!(p && (p.ticketPrice!=null || (p.prices && Object.keys(p.prices).length))); }
+function perfPriceText(show, p){
+  if(!hasPerfPrice(p)) return "";
+  if(p.prices && Object.keys(p.prices).length) return Object.entries(p.prices).map(([c,v])=>`${c}${Number(v).toLocaleString()}`).join("／")+"円";
+  return yen(p.ticketPrice);
+}
+function perfPriceTag(show, p){
+  return hasPerfPrice(p)?` <span class="tag perf-price" title="この回だけのチケット代${p.priceNote?"（"+esc(p.priceNote)+"）":""}">💴${esc(perfPriceText(show,p))}</span>`:"";
+}
+/* ---------- 回ごとの特別料金（貸切公演など、公演全体と違う料金の回） ---------- */
+function openPerfPriceDialog(showId, perfId){
+  const show=DB.shows.find(s=>s.id===showId), p=findPerf(show,perfId);
+  const classes=theaterClasses(theaterOf(show));
+  const on=hasPerfPrice(p);
+  const inputs=classes
+    ? `<div class="row">${classes.map(([c])=>`<div><label class="fld">${esc(c)}席（円）</label><input type="number" min="0" class="pp-in" data-cls="${esc(c)}" value="${p.prices?.[c]??""}" placeholder="${show.prices?.[c]??""}" style="width:110px"></div>`).join("")}</div>
+       <p class="muted">使わない席種は空欄のままで大丈夫です。薄い数字は公演全体の料金です。</p>`
+    : `<div class="row"><div><label class="fld">チケット代（1枚・円）</label><input type="number" min="0" id="pp_one" value="${p.ticketPrice??""}" placeholder="${show.ticketPrice??""}" style="width:130px"></div></div>`;
+  showDialog(`💴 この回のチケット代 ─ ${perfLabel(p)}`, `
+    <p class="muted">貸切公演など、この回だけチケット代が違うときに入力します。入力した回は、座席割当の金額表示や返金の参考金額もこの料金で計算します。</p>
+    <p class="muted" style="margin:4px 0 10px">公演全体の料金：${esc(priceSummary(show))}</p>
+    ${inputs}
+    <div class="row" style="margin-top:6px"><div class="grow"><label class="fld">メモ（任意）</label><input type="text" id="pp_note" value="${esc(p.priceNote||"")}" placeholder="例：阪急貸切料金"></div></div>
+    <div class="flex" style="margin-top:14px;justify-content:space-between">
+      <span>${on?`<button class="btn mini danger" onclick="savePerfPrice('${showId}','${perfId}',true)">公演全体の料金に戻す</button>`:""}</span>
+      <span class="flex"><button class="btn ghost" onclick="closeDialog()">キャンセル</button>
+      <button class="btn" onclick="savePerfPrice('${showId}','${perfId}')">保存</button></span>
+    </div>`);
+}
+function savePerfPrice(showId, perfId, clear){
+  const show=DB.shows.find(s=>s.id===showId), p=findPerf(show,perfId);
+  delete p.prices; delete p.ticketPrice;
+  if(!clear){
+    const ins=[...document.querySelectorAll("#dlg .pp-in")];
+    if(ins.length){
+      const pr={}; for(const i of ins) if(i.value!=="" && Number(i.value)>=0) pr[i.dataset.cls]=Number(i.value);
+      if(Object.keys(pr).length) p.prices=pr;
+    }else{
+      const v=document.getElementById("pp_one")?.value;
+      if(v!=="" && v!=null && Number(v)>=0) p.ticketPrice=Number(v);
+    }
+    const note=(document.getElementById("pp_note")?.value||"").trim();
+    if(note && hasPerfPrice(p)) p.priceNote=note; else delete p.priceNote;
+  }else delete p.priceNote;
+  closeDialog(); rerender();
 }
 function priceSummary(show){
   const th=theaterOf(show);
@@ -1092,7 +1145,7 @@ function priceSummary(show){
   return show.ticketPrice?yen(show.ticketPrice):"未設定";
 }
 // 割当済み座席から席種内訳と合計金額を計算
-function seatCostOf(show, theater, seatKeys){
+function seatCostOf(show, theater, seatKeys, perf){
   const byCls={};
   for(const key of seatKeys){
     const [fi,row,num]=key.split("|");
@@ -1101,7 +1154,7 @@ function seatCostOf(show, theater, seatKeys){
   }
   let total=0, known=true;
   const parts=Object.entries(byCls).map(([cls,n])=>{
-    const pr=priceOf(show, cls==="全席"?null:cls);
+    const pr=priceOf(show, cls==="全席"?null:cls, perf);
     if(pr==null){ known=false; return `${cls==="全席"?"":cls+"席"}×${n}`; }
     total+=pr*n;
     return `${cls==="全席"?"":cls+"席"}×${n}`;
@@ -1281,7 +1334,8 @@ function renderShows(){
       return `<tr>
         ${sokenCell}
         <td><b>${perfLabel(p)}</b>${perfTag(p)}${p.note?` <span class="muted">${esc(p.note)}</span>`:""}
-          <button class="btn mini ghost no-print" style="padding:1px 6px;font-size:11px" title="この回に注釈を付ける（例：阪急貸切分）" onclick="openPerfLabelDialog('${show.id}','${p.id}')">🏷${p.label?"":" 注釈"}</button></td>
+          <button class="btn mini ghost no-print" style="padding:1px 6px;font-size:11px" title="この回に注釈を付ける（例：阪急貸切分）" onclick="openPerfLabelDialog('${show.id}','${p.id}')">🏷${p.label?"":" 注釈"}</button>
+          <button class="btn mini ghost no-print" style="padding:1px 6px;font-size:11px" title="この回だけチケット代を変える（貸切公演など）" onclick="openPerfPriceDialog('${show.id}','${p.id}')">💴${hasPerfPrice(p)?"":" 料金"}</button>${perfPriceTag(show,p)}</td>
         ${capCell}
         <td data-label="申込状況">申込 <b>${dem}</b>枚${cap?` ／ 付与${cap}枚 <span class="${dem>cap?'tag st-ng':'tag st-ok'}" style="margin-left:4px">${dem>cap?"超過+"+(dem-cap):"空き"+(cap-dem)}</span>`:""}
             <div class="bar" style="max-width:180px"><i style="width:${cap?Math.min(dem/cap*100,100):0}%;background:${dem>cap?"var(--ng)":"var(--ok)"}"></i></div></td>
@@ -3499,7 +3553,7 @@ function renderSeatTab(){
     const need=Number(en.count), got=assignedCount(en.id);
     const keys=Object.entries(perf.seatAssign).filter(([k,v])=>v===en.id).map(([k])=>k);
     const seatsTxt=keys.map(k=>seatLabelOf(theater,k)).join("、");
-    const cost=keys.length?seatCostOf(show,theater,keys):null;
+    const cost=keys.length?seatCostOf(show,theater,keys,perf):null;
     return `<div class="perf-card ${seatSelEntry===en.id?"sel":""}" onclick="seatSelEntry='${en.id}';seatMode='assign';renderSeatTab()">
       <div class="d">${esc(personName(app))} <span class="muted">${need}枚</span>${en.soken?` <span class="tag" style="background:#e8f0e4;color:#2e6b3a;font-size:10px">🎌${esc(sokenOf(perf)?.name||"総見")}</span>`:""}</div>
       <div class="${got>=need?"muted":""}" style="font-size:12px">${got>=need?"✓":""} 割当 ${got}/${need}枚</div>
@@ -4450,8 +4504,10 @@ function renderRefund(){
     const classes=theaterClasses(th);
     const assignedKeys=p?Object.entries(p.seatAssign||{}).filter(([k,v])=>v===en.id).map(([k])=>k):[];
     if(assignedKeys.length){
-      const cost=seatCostOf(show,th,assignedKeys);
+      const cost=seatCostOf(show,th,assignedKeys,p);
       refBase=`チケット代 ${esc(cost.text)}${cost.total!=null?`＝${yen(cost.total)}`:""}`;
+    }else if(hasPerfPrice(p)){
+      refBase=p.ticketPrice!=null?`この回のチケット代 ${yen(p.ticketPrice*en.count)}`:`この回の席種別単価 ${esc(perfPriceText(show,p))} ×${en.count}枚`;
     }else if(classes && show.prices){
       refBase=`席種別単価 ${classes.map(([c])=>`${c}${show.prices[c]!=null?Number(show.prices[c]).toLocaleString():"?"}`).join("/")}円 ×${en.count}枚`;
     }else if(show.ticketPrice){
