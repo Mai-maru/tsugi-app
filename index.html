@@ -4552,7 +4552,7 @@ function msgCountLine(x){
     const ks=Object.keys(alloc).filter(k=>alloc[k]>0);
     ks.sort((a,b)=>(CLASS_ORDER.indexOf(a)+99)%99-(CLASS_ORDER.indexOf(b)+99)%99);
     for(const k of ks){
-      const pr=special?priceOf(show,k,perf):null;
+      const pr=priceOf(show,k,perf);   // 通常の回は公演の料金、貸切などはその回の料金
       parts.push(`${k}席${pr!=null?`（${Number(pr).toLocaleString()}円）`:""} ${alloc[k]}枚`);
       if(pr==null) known=false; else total+=pr*alloc[k]; any=true;
     }
@@ -4565,7 +4565,7 @@ function msgCountLine(x){
     if(special){ const list=perfPriceList(show,perf); if(list) return `${x.count}枚（${list}のいずれか）`; }
     return `${x.count}枚`;
   }
-  return parts.join("・")+(special&&known?`　チケット代 計${total.toLocaleString()}円`:"");
+  return parts.join("・")+(known&&total>0?`　チケット代 計${total.toLocaleString()}円`:"");
 }
 function buildMessage(show,a,onlyNew){
   const th=theaterOf(show);
