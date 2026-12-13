@@ -4607,8 +4607,16 @@ function buildMessage(show,a,onlyNew){
   let listText=lines;
   if(allPriced){
     const sum=clAll.reduce((t,x)=>t+x._cost,0), cnt=clAll.reduce((t,x)=>t+(Number(x.count)||0),0);
-    const hasGift=clAll.some(x=>x._gift>0), hasSoken=clAll.some(x=>x.sokenName);
-    listText+=`\n\n　◆${hasGift?"チケット代・お土産代":"チケット代"} 合計　${sum.toLocaleString()}円（${cnt}枚）\n　　※事務手数料・サポート代${hasSoken?"・会服代":""}は含まれておりません。`;
+    const gift=clAll.reduce((t,x)=>t+(x._gift||0),0), hasSoken=clAll.some(x=>x.sokenName);
+    // 事務手数料（1枚あたり）は、ご案内文の「1枚につき事務手数料○円」から読む（なければ500円）
+    const fm=(DB.settings.template||DEFAULT_TEMPLATE).match(/事務手数料([\d,]+)円/);
+    const feeUnit=fm?Number(fm[1].replace(/,/g,"")):500, fee=feeUnit*cnt;
+    listText+=`\n\n　◆お振込金額（${cnt}枚分）`
+      +`\n　　チケット代　${(sum-gift).toLocaleString()}円`
+      +(gift?`\n　　お土産代　${gift.toLocaleString()}円`:"")
+      +`\n　　事務手数料　${feeUnit.toLocaleString()}円×${cnt}枚＝${fee.toLocaleString()}円`
+      +`\n　　合計　${(sum+fee).toLocaleString()}円`
+      +`\n　　※サポート代（任意）${hasSoken?"・会服代":""}は含まれておりません。`;
   }
   const wins=(show.pickupWindows||[]);
   let winHead="";
@@ -4641,9 +4649,6 @@ function buildMessage(show,a,onlyNew){
       return "【座席料金】\n"+(hasNormal?"＜通常公演＞\n"+nb+"\n\n":"")+kBlocks+"\n";
     });
   }
-  // 事務手数料の一文に、枚数と合計を入れる（「1枚につき事務手数料500円を頂戴」→「1枚あたり事務手数料500円×5枚＝計2,500円を頂戴」）
-  const feeCnt=clAll.reduce((t,x)=>t+(Number(x.count)||0),0);
-  if(feeCnt>0) tmpl=tmpl.replace(/1枚につき事務手数料([\d,]+)円を頂戴/, (m,f)=>{const u=Number(f.replace(/,/g,"")); return `1枚あたり事務手数料${u.toLocaleString()}円×${feeCnt}枚＝計${(u*feeCnt).toLocaleString()}円を頂戴`;});
   return tmpl
     .replace(/^（お名前）様|\{お名前\}様?/m, `${personName(a)}様`)
     .replace(/\{お名前\}/g, personName(a))
