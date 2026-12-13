@@ -1813,7 +1813,7 @@ function fillShowSelectors(){
     const sel=document.getElementById(selId);
     const cur=sel.value;
     sel.innerHTML=(selId==="appShowFilter"?`<option value="">すべての公演</option>`:"")+
-      DB.shows.map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join("");
+      showsNewestFirst().map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join("");   // 新しく登録した公演が上（最初は最新の公演を表示）
     if([...sel.options].some(o=>o.value===cur)) sel.value=cur;
   }
 }
@@ -2886,6 +2886,17 @@ function classAllocText(en){
   ks.sort((a,b)=>(CLASS_ORDER.indexOf(a)+99)%99-(CLASS_ORDER.indexOf(b)+99)%99);
   return ks.map(k=>`${k}${en.classAlloc[k]}`).join("・");
 }
+// 料金区分（貸切公演など）の割当を「A席センター2・A席おまかせ1」の形で
+function tierAllocText(perf,en){
+  if(!perf?.priceTiers?.length || !en?.tierAlloc) return "";
+  return perf.priceTiers.filter(t=>Number(en.tierAlloc[t.id])>0).map(t=>`${t.name}${en.tierAlloc[t.id]}`).join("・");
+}
+function tierTotalsOf(show,perf){
+  const t={};
+  for(const {en} of entriesOfPerf(show,perf.id,"g").filter(x=>["ok","transferred"].includes(x.en.status)))
+    for(const [k,n] of Object.entries(en.tierAlloc||{})) t[k]=(t[k]||0)+Number(n);
+  return t;
+}
 function classTotalsOf(show,perf,pool="g"){
   const t={};
   for(const {en} of entriesOfPerf(show,perf.id,pool).filter(x=>["ok","transferred"].includes(x.en.status)))
@@ -2947,7 +2958,8 @@ function taSave(perfId){
 function openClassAllocDialog(perfId,pool="g"){
   const show=allocShow();
   const perf=findPerf(show,perfId);
-  const classes=classesOfPerf(perf,pool);
+  const tiers=pool==="g"?(perf.priceTiers||[]):[];   // 料金区分（貸切公演など）は席種と並べて割り当てる
+  const classes=classesOfPerf(perf,pool)||(tiers.length?[]:null);
   if(!classes){ alert("この回には席種別の枚数（内訳）が登録されていません。"); return; }
   const list=entriesOfPerf(show,perf.id,pool).filter(x=>["ok","transferred"].includes(x.en.status))
     .map(x=>{ x.score=scoreOf(x.app.personId,x.app)+bdayBonus(DB.people.find(p=>p.id===x.app.personId),perf)+premiereBonus(DB.people.find(p=>p.id===x.app.personId),perf,show); return x; })
@@ -2958,6 +2970,8 @@ function openClassAllocDialog(perfId,pool="g"){
       <td><b>${esc(personName(app))}</b> <span class="muted">${en.count}枚・${score}点</span></td>
       ${classes.map(c=>`<td style="text-align:center"><input type="number" class="ca-in" data-cls="${c}" min="0" max="${en.count}"
         value="${en.classAlloc?.[c]||""}" style="width:52px;text-align:center" oninput="caRecalc()"></td>`).join("")}
+      ${tiers.map(t=>`<td style="text-align:center;background:#f3f9f5"><input type="number" class="ca-in" data-tier="${t.id}" data-cls="💴${t.id}" min="0" max="${en.count}"
+        value="${en.tierAlloc?.[t.id]||""}" style="width:52px;text-align:center" oninput="caRecalc()"></td>`).join("")}
       <td class="ca-row-status" style="text-align:center"></td>
     </tr>`).join("");
   showDialog(`🎟 席種の割当 ─ ${perfLabel(perf)}${pool==="s"?`　🎌${esc(sokenOf(perf)?.name||"総見")}枠`:""}`, `
@@ -2968,14 +2982,18 @@ function openClassAllocDialog(perfId,pool="g"){
       <span class="muted">良い席種から優先順に自動で埋めます（手直し自由）</span>
     </div>
     <div style="overflow-x:auto"><table class="list" id="caTable">
-      <tr><th>お名前</th>${classes.map(c=>`<th style="text-align:center">${c}席<br><span id="ca-cap-${esc(c)}" style="font-weight:400"></span></th>`).join("")}<th>状態</th></tr>
+      <tr><th>お名前</th>${classes.map(c=>`<th style="text-align:center">${c}席${hasPerfPrice(perf)&&priceOf(show,c,perf)!=null&&pool==="g"?`<br><span style="font-weight:400">${yen(priceOf(show,c,perf))}</span>`:""}<br><span id="ca-cap-${esc(c)}" style="font-weight:400"></span></th>`).join("")}${tiers.map(t=>`<th style="text-align:center;background:#e8f3ec">💴${esc(t.name)}<br><span style="font-weight:400">${t.price!=null?yen(t.price):"金額未設定"}</span><br><span id="ca-cap-💴${t.id}" style="font-weight:400"></span></th>`).join("")}<th>状態</th></tr>
       ${rows}
     </table></div>
     <div id="caSummary" class="notice info" style="margin-top:8px"></div>
     <div class="flex" style="margin-top:10px;justify-content:flex-end">
       <button class="btn ghost" onclick="closeDialog()">キャンセル</button>
       <button class="btn" onclick="caSave('${perfId}')">保存</button>
-    </div>`, ()=>{ window.__caCtx={classes, caps:cc}; caRecalc(); });
+    </div>`, ()=>{
+      const keys=classes.concat(tiers.map(t=>"💴"+t.id));
+      const caps=Object.assign({}, cc||{}); for(const t of tiers) caps["💴"+t.id]=Number(perf.tierCaps?.[t.id])||0;
+      const labels=Object.fromEntries(classes.map(c=>[c,c]).concat(tiers.map(t=>["💴"+t.id, t.name])));
+      window.__caCtx={classes:keys, caps, labels}; caRecalc(); });
 }
 function caRecalc(){
   const {classes, caps}=window.__caCtx;
@@ -3000,7 +3018,7 @@ function caRecalc(){
   }
   document.getElementById("caSummary").innerHTML=
     (over?`<b style="color:var(--ng)">⚠ 席種の枠を超えています。</b>　`:"")+
-    (allOk&&!over?`✓ 全員ぶん割当済みです。保存してください。`:`枠：${classes.map(c=>`${c} ${totals[c]||0}/${caps[c]||0}`).join("　")}`);
+    (allOk&&!over?`✓ 全員ぶん割当済みです。保存してください。`:`枠：${classes.map(c=>`${esc(window.__caCtx.labels?.[c]||c)} ${totals[c]||0}/${caps[c]||0}`).join("　")}`);
 }
 function caAuto(){
   const {classes, caps}=window.__caCtx;
@@ -3026,9 +3044,11 @@ function caClear(){
 function caSave(perfId){
   document.querySelectorAll("#caTable tr[data-en]").forEach(tr=>{
     const {en}=findEntry(tr.dataset.app, tr.dataset.en);
-    const alloc={};
-    tr.querySelectorAll(".ca-in").forEach(i=>{ const v=Number(i.value)||0; if(v>0) alloc[i.dataset.cls]=v; });
+    const alloc={}, talloc={};
+    tr.querySelectorAll(".ca-in").forEach(i=>{ const v=Number(i.value)||0; if(v<=0) return;
+      if(i.dataset.tier) talloc[i.dataset.tier]=v; else alloc[i.dataset.cls]=v; });
     en.classAlloc=Object.keys(alloc).length?alloc:null;
+    if(document.querySelector("#caTable .ca-in[data-tier]")){ if(Object.keys(talloc).length) en.tierAlloc=talloc; else delete en.tierAlloc; }
   });
   closeDialog(); rerender();
 }
@@ -3160,7 +3180,7 @@ function allocDetailHtml(show,p){
       <td style="text-align:center"><b>${score}</b>${bb?`<span style="color:#c2185b;font-size:11px">(🎂+${bb})</span>`:""}${pb?`<span style="color:#a4456e;font-size:11px">(🎀+${pb})</span>`:""}${person?`<br><span class="muted" style="font-size:10.5px">${person.type==="member"?"在籍"+fcYears(person)+"年":""}</span>`:""}</td>
       <td style="text-align:center">${app.support?yen(app.support):"−"}</td>
       <td style="text-align:center">${okTotal}枚</td>
-      <td><span class="tag st-${en.status==="proposed"?"proposed":en.status==="proposedNg"?"ng":({pending:"pending",ok:"ok",ng:"ng",transfer:"transfer",transferred:"ok",refund:"refund",refunded:"done"}[en.status]||"pending")}">${ST_LABEL[en.status]}</span>${en.classAlloc?`<br><span class="tag" style="background:#ece4f5;color:#5b4a9e">🎟${classAllocText(en)}</span>`:""}</td>
+      <td><span class="tag st-${en.status==="proposed"?"proposed":en.status==="proposedNg"?"ng":({pending:"pending",ok:"ok",ng:"ng",transfer:"transfer",transferred:"ok",refund:"refund",refunded:"done"}[en.status]||"pending")}">${ST_LABEL[en.status]}</span>${en.classAlloc?`<br><span class="tag" style="background:#ece4f5;color:#5b4a9e">🎟${classAllocText(en)}</span>`:""}${tierAllocText(p,en)?`<br><span class="tag perf-price">💴${esc(tierAllocText(p,en))}</span>`:""}</td>
       <td class="no-print">${actions}</td>
     </tr>`;
   }).join("");
@@ -3176,8 +3196,7 @@ function allocDetailHtml(show,p){
           <option value="g" ${allocPoolFilter==="g"?"selected":""}>一般席のみ</option>
           <option value="s" ${allocPoolFilter==="s"?"selected":""}>🎌${esc(sokenOf(p).name)}のみ</option>
         </select>`:""}
-        ${classesOfPerf(p)?`<button class="btn sub" onclick="openClassAllocDialog('${p.id}')">🎟 席種の割当</button>`:""}
-        ${p.priceTiers?.length?`<button class="btn sub" style="background:#2e6b3a" onclick="openTierAllocDialog('${p.id}')">💴 料金区分の割当</button>`:""}
+        ${classesOfPerf(p)||p.priceTiers?.length?`<button class="btn sub" onclick="openClassAllocDialog('${p.id}')">🎟 席種の割当${p.priceTiers?.length?"（料金区分も）":""}</button>`:""}
         ${classesOfPerf(p,"s")?`<button class="btn sub" style="background:#4a7a54" onclick="openClassAllocDialog('${p.id}','s')">🎌 総見の席種割当</button>`:""}
         ${hasProposal?`<button class="btn" onclick="confirmProposals('${p.id}')">この回の案をすべて確定する</button>`:""}
       </div>
@@ -3188,10 +3207,11 @@ function allocDetailHtml(show,p){
     ${confirmedCount(show,p.id)>cap&&p.capacity!=null?`<div class="notice warn"><b>⚠ 確定が付与枚数を${confirmedCount(show,p.id)-cap}枚超えています。</b>枚数の調整（直接編集／👤1枚のみで○）や振替案内で整えてください。</div>`:""}
     ${(()=>{const sc=sokenCapOf(p); const okS=confirmedCount(show,p.id,"s");
       return sc!=null&&okS>sc?`<div class="notice warn"><b>⚠ 🎌${esc(sokenOf(p).name)}枠の確定が付与枚数を${okS-sc}枚超えています。</b></div>`:"";})()}
-    ${(()=>{const cls=classesOfPerf(p); if(!cls) return "";
-      const t=classTotalsOf(show,p);
-      const assigned=Object.values(t).reduce((s,n)=>s+n,0);
-      return `<p class="muted">🎟 席種割当：${cls.map(c=>{const u=t[c]||0,cc=p.classCaps[c]||0;return `<b style="color:${u>cc?"var(--ng)":u===cc?"var(--ok)":"inherit"}">${c} ${u}/${cc}</b>`;}).join("　")}${assigned===0?"（未割当 ─「🎟席種の割当」からどうぞ）":""}</p>`;})()}
+    ${(()=>{const cls=classesOfPerf(p)||[]; const tiers=p.priceTiers||[]; if(!cls.length&&!tiers.length) return "";
+      const t=classTotalsOf(show,p), tt=tierTotalsOf(show,p);
+      const assigned=Object.values(t).reduce((s,n)=>s+n,0)+Object.values(tt).reduce((s,n)=>s+n,0);
+      const cell=(label,u,cc)=>`<b style="color:${u>cc?"var(--ng)":u===cc?"var(--ok)":"inherit"}">${esc(label)} ${u}/${cc}</b>`;
+      return `<p class="muted">🎟 席種割当：${cls.map(c=>cell(c,t[c]||0,p.classCaps[c]||0)).concat(tiers.map(x=>cell("💴"+x.name,tt[x.id]||0,Number(p.tierCaps?.[x.id])||0))).join("　")}${assigned===0?"（未割当 ─「🎟席種の割当」からどうぞ）":""}</p>`;})()}
     ${(()=>{const cls=classesOfPerf(p,"s"); if(!cls) return "";
       const cc=classCapsOfPool(p,"s");
       const t=classTotalsOf(show,p,"s");
@@ -3275,7 +3295,8 @@ function setEntryCount(appId,enId,v){
   en.count=n;
   if(Number(en.origCount)===n) en.origCount=null;   // 元に戻したら表示も戻す
   // 席種割当と枚数が食い違ったら割当をリセット（再割当を促す）
-  if(en.classAlloc && Object.values(en.classAlloc).reduce((s,x)=>s+Number(x),0)!==n) en.classAlloc=null;
+  const allocSum=Object.values(en.classAlloc||{}).reduce((s,x)=>s+Number(x),0)+Object.values(en.tierAlloc||{}).reduce((s,x)=>s+Number(x),0);
+  if((en.classAlloc||en.tierAlloc) && allocSum!==n){ en.classAlloc=null; delete en.tierAlloc; }
   rerender();
 }
 // 複数枚の申込を「ご本人1枚のみ」に減らして取次○にする
@@ -3286,7 +3307,8 @@ function reduceToOne(appId,enId){
   if(en.origCount==null) en.origCount=Number(en.count);
   en.count=1;
   en.status="ok";
-  if(en.classAlloc && Object.values(en.classAlloc).reduce((s,x)=>s+Number(x),0)!==1) en.classAlloc=null;
+  const allocSum1=Object.values(en.classAlloc||{}).reduce((s,x)=>s+Number(x),0)+Object.values(en.tierAlloc||{}).reduce((s,x)=>s+Number(x),0);
+  if((en.classAlloc||en.tierAlloc) && allocSum1!==1){ en.classAlloc=null; delete en.tierAlloc; }
   rerender();
 }
 // 一般枠⇄総見枠の移動（総見が超過して一般に空きがある場合などの融通用）
@@ -4490,22 +4512,27 @@ function sokenPayNote(x){
 }
 // ご案内文の枚数行：席種割当があれば「S+席1枚・B席1枚」、なければ「◯枚」
 function msgCountLine(x){
-  // 料金区分（貸切公演など）を割り当てた方は「S前方（9,000円）2枚・S後方（7,000円）1枚　チケット代 計25,000円」
-  const perf=x.perf, ta=x.en?.tierAlloc;
-  if(perf?.priceTiers?.length && ta && Object.keys(ta).length){
-    const parts=[]; let total=0, known=true;
-    for(const t of perf.priceTiers){ const c=Number(ta[t.id])||0; if(!c) continue;
-      parts.push(`${t.name}${t.price!=null?`（${Number(t.price).toLocaleString()}円）`:""} ${c}枚`);
-      if(t.price==null) known=false; else total+=t.price*c; }
-    if(parts.length) return parts.join("・")+(known?`　チケット代 計${total.toLocaleString()}円`:"");
-  }
+  // 席種の割当（S席 2枚）と料金区分の割当（A席センター 1枚）をまとめて表示。
+  // この回だけの料金（貸切公演など）がある回は、単価と合計も添える
+  const perf=x.perf, show=perf?DB.shows.find(s=>(s.performances||[]).includes(perf)):null;
+  const special=hasPerfPrice(perf) && !x.sokenName;
   const alloc=x.dispAlloc||x.alloc;
+  const ta=x.en?.tierAlloc||{};
+  const parts=[]; let total=0, known=true, any=false;
   if(alloc){
     const ks=Object.keys(alloc).filter(k=>alloc[k]>0);
     ks.sort((a,b)=>(CLASS_ORDER.indexOf(a)+99)%99-(CLASS_ORDER.indexOf(b)+99)%99);
-    return ks.map(k=>`${k}席 ${alloc[k]}枚`).join("・");
+    for(const k of ks){
+      const pr=special?priceOf(show,k,perf):null;
+      parts.push(`${k}席${pr!=null?`（${Number(pr).toLocaleString()}円）`:""} ${alloc[k]}枚`);
+      if(pr==null) known=false; else total+=pr*alloc[k]; any=true;
+    }
   }
-  return `${x.count}枚`;
+  for(const t of perf?.priceTiers||[]){ const c=Number(ta[t.id])||0; if(!c) continue;
+    parts.push(`${t.name}${t.price!=null?`（${Number(t.price).toLocaleString()}円）`:""} ${c}枚`);
+    if(t.price==null) known=false; else total+=t.price*c; any=true; }
+  if(!any) return `${x.count}枚`;
+  return parts.join("・")+(special&&known?`　チケット代 計${total.toLocaleString()}円`:"");
 }
 function buildMessage(show,a,onlyNew){
   const th=theaterOf(show);
