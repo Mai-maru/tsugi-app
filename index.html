@@ -4461,9 +4461,10 @@ function renderMsgTab(){
     const all=confirmedLines(show,a);
     const un=confirmedLines(show,a,true);
     const lines=all.map(x=>`${x.en?.notified?"✓":"🔔"}${x.sokenName?"🎌":""}${x.en?.origSoken!==undefined?"⇄":""}${perfShort(x.perf)}×${x.count}${x.cls?`(${x.cls})`:""}`).join("、");
-    const st=un.length===0?`<span class="tag st-done">案内済み</span>`
+    const unp=unpricedLines(show,a,false);
+    const st=(unp.length?`<span class="tag st-ng" title="特別料金の回で席種（料金区分）が未割当">⚠ 料金区分 未割当</span><br>`:"")+(un.length===0?`<span class="tag st-done">案内済み</span>`
       :un.length===all.length?`<span class="tag st-pending">未案内</span>`
-      :`<span class="tag st-transfer">🔔 追加の未案内 ${un.length}件</span>`;
+      :`<span class="tag st-transfer">🔔 追加の未案内 ${un.length}件</span>`);
     const manual=un.length>0
       ?`<button class="btn mini ghost" title="送信済みなのに未案内になっているとき用" onclick="markNotified('${a.id}',true)">✓案内済みに</button>`
       :`<button class="btn mini ghost" title="誤って案内済みにしたとき用" onclick="markNotified('${a.id}',false)">↩未案内に戻す</button>`;
@@ -4527,6 +4528,18 @@ function sokenPayNote(x){
   return sokenNoteOf(x.perf)||"";
 }
 // ご案内文の枚数行：席種割当があれば「S+席1枚・B席1枚」、なければ「◯枚」
+// この回だけの料金の一覧（「S席12,300円／A席センター7,300円」）
+function perfPriceList(show,perf){
+  const items=[];
+  for(const [c,v] of Object.entries(perf?.prices||{})) items.push(`${c}席${Number(v).toLocaleString()}円`);
+  if(perf?.ticketPrice!=null) items.push(`${Number(perf.ticketPrice).toLocaleString()}円`);
+  for(const t of perf?.priceTiers||[]) items.push(`${t.name}${t.price!=null?Number(t.price).toLocaleString()+"円":""}`);
+  return items.join("／");
+}
+// 特別料金の回なのに席種・料金区分が割り当てられていない確定（ご案内前に要確認）
+function unpricedLines(show,a,onlyNew){
+  return confirmedLines(show,a,onlyNew).filter(x=>!x.sokenName && hasPerfPrice(x.perf) && !x.dispAlloc && !(x.en?.tierAlloc&&Object.keys(x.en.tierAlloc).length));
+}
 function msgCountLine(x){
   // 席種の割当（S席 2枚）と料金区分の割当（A席センター 1枚）をまとめて表示。
   // この回だけの料金（貸切公演など）がある回は、単価と合計も添える
@@ -4547,7 +4560,11 @@ function msgCountLine(x){
   for(const t of perf?.priceTiers||[]){ const c=Number(ta[t.id])||0; if(!c) continue;
     parts.push(`${t.name}${t.price!=null?`（${Number(t.price).toLocaleString()}円）`:""} ${c}枚`);
     if(t.price==null) known=false; else total+=t.price*c; any=true; }
-  if(!any) return `${x.count}枚`;
+  if(!any){
+    // 特別料金の回で席種（料金区分）が未割当のときは、その回の料金一覧を添える
+    if(special){ const list=perfPriceList(show,perf); if(list) return `${x.count}枚（${list}のいずれか）`; }
+    return `${x.count}枚`;
+  }
   return parts.join("・")+(special&&known?`　チケット代 計${total.toLocaleString()}円`:"");
 }
 function buildMessage(show,a,onlyNew){
@@ -4572,7 +4589,26 @@ function buildMessage(show,a,onlyNew){
       winHead=`☆開演${offs[0][0]}分前〜${offs[0][1]}分前☆\n\n`;
   }
   const winLines=winHead+wins.map(w=>`・${w.time}公演→${w.from}〜${w.to}`).join("\n");
-  const tmpl=DB.settings.template||DEFAULT_TEMPLATE;
+  let tmpl=DB.settings.template||DEFAULT_TEMPLATE;
+  // 貸切公演（特別料金の回）が含まれる方には、【座席料金】の欄に一文を添える
+  const hasKashi=confirmedLines(show,a,onlyNew).some(x=>!x.sokenName&&((x.perf.label&&/貸切/.test(x.perf.label))||hasPerfPrice(x.perf)));
+  if(hasKashi){
+    // 【座席料金】を「通常公演」と「貸切公演（回ごと）」に分けて表示する。
+    // 貸切の回しかない方には、通常料金は出さず貸切の料金だけを出す
+    const cl=confirmedLines(show,a,onlyNew);
+    const isK=x=>!x.sokenName&&((x.perf.label&&/貸切/.test(x.perf.label))||hasPerfPrice(x.perf));
+    const hasNormal=cl.some(x=>!isK(x));
+    const kPerfs=[]; for(const x of cl) if(isK(x)&&!kPerfs.includes(x.perf)) kPerfs.push(x.perf);
+    const kBlocks=kPerfs.map(p=>{
+      const head=`＜${fmtDate(p.date).replace("(","（").replace(")","）")}${p.time}公演（貸切）＞`;
+      const items=perfPriceList(show,p);
+      return head+"\n"+(items?items.split("／").join("\n"):"※通常公演と料金が異なります");
+    }).join("\n\n");
+    tmpl=tmpl.replace(/【座席料金】\n((?:[^\n]+\n?)*)/, (m,body)=>{
+      const nb=body.replace(/\n$/,"");
+      return "【座席料金】\n"+(hasNormal?"＜通常公演＞\n"+nb+"\n\n":"")+kBlocks+"\n";
+    });
+  }
   return tmpl
     .replace(/^（お名前）様|\{お名前\}様?/m, `${personName(a)}様`)
     .replace(/\{お名前\}/g, personName(a))
@@ -4604,7 +4640,9 @@ function renderMsgDialog(appId){
     ? `<label style="font-size:13px"><input type="checkbox" class="chk" ${msgOnlyNew?"checked":""}
         onchange="msgOnlyNew=this.checked;renderMsgDialog('${a.id}')"> 未案内の確定だけを文面に載せる（${newOnes.length}件／全${all.length}件）</label>`
     : (newOnes.length===0?`<span class="muted">この方の確定はすべて案内済みです（下は全確定を載せた文面）</span>`:"");
+  const unp=unpricedLines(show,a,newOnes.length===0?false:msgOnlyNew);
   showDialog(`ご案内文 ─ ${esc(personName(a))}様`, `
+    ${unp.length?`<div class="notice warn" style="margin-bottom:8px">⚠ <b>${unp.map(x=>perfShort(x.perf)).join("、")}</b> は特別料金の回ですが、席種（料金区分）が未割当のため金額が入っていません。振り分けタブの「🎟 席種の割当」で入れてから送ってください。</div>`:""}
     ${toggle?`<div style="margin-bottom:8px">${toggle}</div>`:""}
     <div class="copybox" id="msgText">${esc(newOnes.length===0?buildMessage(show,a,false):text)}</div>
     <div class="flex" style="margin-top:12px;justify-content:space-between">
