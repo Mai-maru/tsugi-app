@@ -4423,6 +4423,14 @@ function deleteTheater(id){
 <script>
 /* ================= ご案内文 ================= */
 let msgSort="date", msgDir=1;
+let msgFilter="all";   // 案内状況で絞り込み：all / new（未案内）/ add（追加の未案内）/ done（案内済み）
+// 案内状況の区分（並べ替えは 未案内 → 追加の未案内 → 案内済み の順）
+function msgStatusOf(show,a){
+  const all=confirmedLines(show,a).length, un=confirmedLines(show,a,true).length;
+  return un===0?"done":(un===all?"new":"add");
+}
+const MSG_STATUS_ORDER={new:0, add:1, done:2};
+function setMsgFilter(f){ msgFilter=f; renderMsgTab(); }
 function setMsgSort(key){
   if(msgSort===key) msgDir=-msgDir; else { msgSort=key; msgDir=1; }
   renderMsgTab();
@@ -4433,15 +4441,18 @@ function renderMsgTab(){
   const el=document.getElementById("msgBody");
   if(!show){ el.innerHTML=`<div class="card muted">公演を登録するとここに表示されます。</div>`; return; }
   // 確定のある申込者一覧
-  const apps=DB.applications.filter(a=>a.showId===show.id &&
+  const allApps=DB.applications.filter(a=>a.showId===show.id &&
     a.entries.some(en=>en.status==="ok"||en.status==="transferred"));
+  const stCount={new:0, add:0, done:0};
+  for(const a of allApps) stCount[msgStatusOf(show,a)]++;
+  const apps=msgFilter==="all"?allApps.slice():allApps.filter(a=>msgStatusOf(show,a)===msgFilter);
   // ソート（列見出しクリックでも切替。同じ列をもう一度押すと昇順/降順が反転）
   const keyOf=a=>{
     const ls=confirmedLines(show,a);
     if(msgSort==="date") return ls.length?ls[0].perf.date+ls[0].perf.time:"9999";
     if(msgSort==="name"){ const p=DB.people.find(x=>x.id===a.personId); return (p?.kana||p?.name||a.name||""); }
     if(msgSort==="received") return a.receivedAt||"";
-    if(msgSort==="notified") return String(confirmedLines(show,a,true).length).padStart(3,"0");
+    if(msgSort==="notified"){ const ls=confirmedLines(show,a); return MSG_STATUS_ORDER[msgStatusOf(show,a)]+"|"+(ls.length?ls[0].perf.date+ls[0].perf.time:"9999"); }
     return "";
   };
   apps.sort((a,b)=>{ const ka=keyOf(a), kb=keyOf(b); return ka<kb?-msgDir:ka>kb?msgDir:0; });
@@ -4465,14 +4476,19 @@ function renderMsgTab(){
   }).join("");
   el.innerHTML=`<div class="card">
     <p class="muted">お取次ぎが確定した方の一覧です。「文面を作る」→ コピーして LINE に貼り付けてください。<b>列の見出しをクリックすると並べ替え</b>（もう一度押すと昇順/降順が入れ替わります）。</p>
+    <div class="flex no-print" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+      <span class="muted" style="font-size:12.5px">案内状況で絞り込み：</span>
+      ${[["all","すべて",allApps.length],["new","未案内",stCount.new],["add","🔔 追加の未案内",stCount.add],["done","案内済み",stCount.done]].map(([k,l,n])=>
+        `<button class="btn mini ${msgFilter===k?"":"ghost"}" onclick="setMsgFilter('${k}')">${l}（${n}）</button>`).join("")}
+    </div>
     <div style="overflow-x:auto;margin-top:8px"><table class="list">
       <tr>
         <th style="cursor:pointer" onclick="setMsgSort('name')">お名前${arrow("name")}</th>
         <th style="cursor:pointer" onclick="setMsgSort('date')">確定内容（初回日順）${arrow("date")}</th>
-        <th style="cursor:pointer" onclick="setMsgSort('notified')">案内状況${arrow("notified")}</th>
+        <th style="cursor:pointer" onclick="setMsgSort('notified')" title="未案内 → 追加の未案内 → 案内済み の順に並べます">案内状況${arrow("notified")}</th>
         <th class="no-print" style="cursor:pointer" onclick="setMsgSort('received')">受付日順${arrow("received")}</th>
       </tr>
-      ${rows||`<tr><td colspan="4" class="muted" style="text-align:center;padding:20px">確定した方がまだいません。振り分けタブで確定するとここに表示されます。</td></tr>`}
+      ${rows||`<tr><td colspan="4" class="muted" style="text-align:center;padding:20px">${allApps.length?"この案内状況の方はいません。":"確定した方がまだいません。振り分けタブで確定するとここに表示されます。"}</td></tr>`}
     </table></div></div>`;
 }
 function confirmedLines(show,a,onlyNew){
