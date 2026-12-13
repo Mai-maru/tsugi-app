@@ -1284,7 +1284,8 @@ function showOf(app){ return DB.shows.find(s=>s.id===app.showId); }
 function sokenOf(perf){ return perf&&perf.soken&&perf.soken.name?perf.soken:null; }
 function sokenCapOf(perf){ const s=sokenOf(perf); return s&&s.capacity!=null?Number(s.capacity):null; }
 // 総見席の付記文言の初期文（工場出荷時）。設定タブで変更したものが DB.settings に入る。
-const BUILTIN_SOKEN_NOTE="※総見席のお取次ぎにつきましては、チケット代金に加え、1枚につきお土産代500円、および会服代5,000円（お一人につき）を併せてお振込みくださいますようお願いいたします。\n\nなお、会服を既にご購入済みの方は、再度お振込みいただく必要はございません。";
+const BUILTIN_SOKEN_NOTE="※総見席は今公演の会服着用の上でのご観劇のご協力をお願いしております。つきましては、今公演の会服をお持ちでない方は、上記に加えて会服代5,000円（お一人につき）を併せてお振込みくださいますようお願いいたします。";
+const SOUVENIR_PRICE=500;   // 総見席のお土産代（1枚あたり）
 const BUILTIN_SOKEN_NOTE_FF="※総見席のお取次ぎにつきましては、チケット代金に加え、1枚につきお土産代500円を併せてお振込みくださいますようお願いいたします。";
 // 総見ごとのご案内文の付記文言。soken.note があればそれ、無ければ総見名に応じた「既定文」（設定タブで変更可）。
 // フラワーフェス系は会服不要なので会服なしの既定を使う。各総見ごとに🎌ダイアログで個別編集もできる。
@@ -4560,10 +4561,19 @@ function msgCountLine(x){
   for(const t of perf?.priceTiers||[]){ const c=Number(ta[t.id])||0; if(!c) continue;
     parts.push(`${t.name}${t.price!=null?`（${Number(t.price).toLocaleString()}円）`:""} ${c}枚`);
     if(t.price==null) known=false; else total+=t.price*c; any=true; }
+  // 総見席：お土産代（1枚あたり）を枚数分足して表示する。付記に別の金額が書いてあればそちらを使う
+  let gift=0;
+  if(x.sokenName){ const m=(sokenPayNote(x)||"").match(/お土産代([\d,]+)円/); const unit=m?Number(m[1].replace(/,/g,"")):SOUVENIR_PRICE; gift=unit*(Number(x.count)||0); }
+  x._gift=gift;
+  x._cost=(any&&known)?total+gift:null;   // ご案内文の合計金額用（不明なら null）
   if(!any){
     // 特別料金の回で席種（料金区分）が未割当のときは、その回の料金一覧を添える
     if(special){ const list=perfPriceList(show,perf); if(list) return `${x.count}枚（${list}のいずれか）`; }
     return `${x.count}枚`;
+  }
+  if(known&&total>0&&gift){
+    const unit=gift/(Number(x.count)||1);
+    return parts.join("・")+`　チケット代 計${total.toLocaleString()}円＋お土産代（${unit.toLocaleString()}円）${x.count}名様分${gift.toLocaleString()}円＝計${(total+gift).toLocaleString()}円`;
   }
   return parts.join("・")+(known&&total>0?`　チケット代 計${total.toLocaleString()}円`:"");
 }
@@ -4580,6 +4590,16 @@ function buildMessage(show,a,onlyNew){
     const kashiNote=kashikiri?"\n　　※この回は貸切公演のため、チケット代金設定が通常と異なります。ご了承ください。":"";
     return `　${fmtDate(x.perf.date).replace("(","（").replace(")","）")}${x.perf.time}公演${x.sokenName?`【${x.sokenName}】`:""}\n　　${seatKind}${msgCountLine(x)}${kashiNote}${note?`\n　　${note}`:""}${payBlock}`;
   }).join("\n");
+  // すべての回で金額が分かるときは、取次リストの最後に合計を書き、【座席料金】の一覧は省く
+  const clAll=confirmedLines(show,a,onlyNew);
+  clAll.forEach(x=>msgCountLine(x));
+  const allPriced=clAll.length>0 && clAll.every(x=>x._cost!=null);
+  let listText=lines;
+  if(allPriced){
+    const sum=clAll.reduce((t,x)=>t+x._cost,0), cnt=clAll.reduce((t,x)=>t+(Number(x.count)||0),0);
+    const hasGift=clAll.some(x=>x._gift>0), hasSoken=clAll.some(x=>x.sokenName);
+    listText+=`\n\n　◆${hasGift?"チケット代・お土産代":"チケット代"} 合計　${sum.toLocaleString()}円（${cnt}枚）\n　　※事務手数料・サポート代${hasSoken?"・会服代":""}は含まれておりません。`;
+  }
   const wins=(show.pickupWindows||[]);
   let winHead="";
   if(wins.length){
@@ -4592,7 +4612,9 @@ function buildMessage(show,a,onlyNew){
   let tmpl=DB.settings.template||DEFAULT_TEMPLATE;
   // 貸切公演（特別料金の回）が含まれる方には、【座席料金】の欄に一文を添える
   const hasKashi=confirmedLines(show,a,onlyNew).some(x=>!x.sokenName&&((x.perf.label&&/貸切/.test(x.perf.label))||hasPerfPrice(x.perf)));
-  if(hasKashi){
+  if(allPriced){
+    tmpl=tmpl.replace(/【座席料金】\n(?:[^\n]+\n?)*\n*/, "");
+  } else if(hasKashi){
     // 【座席料金】を「通常公演」と「貸切公演（回ごと）」に分けて表示する。
     // 貸切の回しかない方には、通常料金は出さず貸切の料金だけを出す
     const cl=confirmedLines(show,a,onlyNew);
@@ -4609,13 +4631,16 @@ function buildMessage(show,a,onlyNew){
       return "【座席料金】\n"+(hasNormal?"＜通常公演＞\n"+nb+"\n\n":"")+kBlocks+"\n";
     });
   }
+  // 事務手数料の一文に、枚数と合計を入れる（「1枚につき事務手数料500円を頂戴」→「1枚あたり事務手数料500円×5枚＝計2,500円を頂戴」）
+  const feeCnt=clAll.reduce((t,x)=>t+(Number(x.count)||0),0);
+  if(feeCnt>0) tmpl=tmpl.replace(/1枚につき事務手数料([\d,]+)円を頂戴/, (m,f)=>{const u=Number(f.replace(/,/g,"")); return `1枚あたり事務手数料${u.toLocaleString()}円×${feeCnt}枚＝計${(u*feeCnt).toLocaleString()}円を頂戴`;});
   return tmpl
     .replace(/^（お名前）様|\{お名前\}様?/m, `${personName(a)}様`)
     .replace(/\{お名前\}/g, personName(a))
     .replace(/\{組\}/g, show.troupe||"")
     .replace(/\{劇場\}/g, th?.name||"")
     .replace(/\{公演タイトル\}/g, show.title)
-    .replace(/\{取次リスト\}/g, lines||"（確定分なし）")
+    .replace(/\{取次リスト\}/g, listText||"（確定分なし）")
     .replace(/\{受取時間案内\}/g, winLines||"（受取時間を公演設定で入力してください）")
     .replace(/\{受取場所\}/g, show.pickupPlace||"（お渡し場所を公演設定で入力してください）")
     .replace(/\{会携帯\}/g, show.phone||"080-6262-7000");
