@@ -1092,9 +1092,21 @@ function priceOf(show, cls, perf){
   if(show?.prices && cls!=null && show.prices[cls]!=null) return Number(show.prices[cls]);
   return show?.ticketPrice!=null?Number(show.ticketPrice):null;
 }
-function hasPerfPrice(p){ return !!(p && (p.ticketPrice!=null || (p.prices && Object.keys(p.prices).length))); }
+function hasPerfPrice(p){ return !!(p && (p.ticketPrice!=null || (p.prices && Object.keys(p.prices).length) || (p.priceTiers&&p.priceTiers.length))); }
+// 申込に割り当てた料金区分の内訳と合計（区分を使っていなければ null）
+function tierCostOf(perf, en){
+  if(!perf?.priceTiers?.length || !en?.tierAlloc) return null;
+  let total=0, known=true, n=0; const parts=[];
+  for(const t of perf.priceTiers){ const c=Number(en.tierAlloc[t.id])||0; if(!c) continue;
+    n+=c; parts.push(`${t.name}×${c}`); if(t.price==null) known=false; else total+=t.price*c; }
+  if(!parts.length) return null;
+  return {text:parts.join("・"), total:known?total:null, count:n};
+}
 function perfPriceText(show, p){
   if(!hasPerfPrice(p)) return "";
+  const tierTxt=(p.priceTiers||[]).map(t=>`${t.name}${t.price!=null?Number(t.price).toLocaleString():"?"}`).join("／");
+  if(tierTxt && !(p.prices && Object.keys(p.prices).length) && p.ticketPrice==null) return tierTxt+"円";
+  if(tierTxt) return (p.prices&&Object.keys(p.prices).length?Object.entries(p.prices).map(([c,v])=>`${c}${Number(v).toLocaleString()}`).join("／"):yen(p.ticketPrice).replace("円",""))+"／"+tierTxt+"円";
   if(p.prices && Object.keys(p.prices).length) return Object.entries(p.prices).map(([c,v])=>`${c}${Number(v).toLocaleString()}`).join("／")+"円";
   return yen(p.ticketPrice);
 }
@@ -1115,15 +1127,38 @@ function openPerfPriceDialog(showId, perfId){
     <p class="muted" style="margin:4px 0 10px">公演全体の料金：${esc(priceSummary(show))}</p>
     ${inputs}
     <div class="row" style="margin-top:6px"><div class="grow"><label class="fld">メモ（任意）</label><input type="text" id="pp_note" value="${esc(p.priceNote||"")}" placeholder="例：阪急貸切料金"></div></div>
+    <h3 style="margin:16px 0 4px">料金区分（同じ席種でも、席の場所で値段が違うとき）</h3>
+    <p class="muted" style="margin:0 0 6px">例：「S前方 9,000円」「S後方 7,000円」。区分を作ると、振り分けタブの「💴 料金区分の割当」で、申込みごとにどの区分を何枚にするか選べます。</p>
+    <div id="pp_tiers"></div>
+    <button class="btn mini ghost" onclick="ppTierAdd()">＋ 区分を追加</button>
     <div class="flex" style="margin-top:14px;justify-content:space-between">
       <span>${on?`<button class="btn mini danger" onclick="savePerfPrice('${showId}','${perfId}',true)">公演全体の料金に戻す</button>`:""}</span>
       <span class="flex"><button class="btn ghost" onclick="closeDialog()">キャンセル</button>
       <button class="btn" onclick="savePerfPrice('${showId}','${perfId}')">保存</button></span>
-    </div>`);
+    </div>`, ()=>{ window.__ppTiers=JSON.parse(JSON.stringify(p.priceTiers||[])); ppTierRender(); });
 }
+function ppTierRender(){
+  const el=document.getElementById("pp_tiers"); if(!el) return;
+  const t=window.__ppTiers;
+  el.innerHTML=t.length?t.map((x,i)=>`<div class="flex" style="margin:4px 0;gap:6px;flex-wrap:wrap">
+      <input type="text" value="${esc(x.name)}" placeholder="区分名（例：S前方）" style="flex:1 1 10em;min-width:9em" oninput="window.__ppTiers[${i}].name=this.value">
+      <input type="number" min="0" value="${x.price??""}" placeholder="円" style="width:110px" oninput="window.__ppTiers[${i}].price=this.value===''?null:Number(this.value)"> 円
+      <button class="btn mini ghost" title="この区分を消す" onclick="window.__ppTiers.splice(${i},1);ppTierRender()">✕</button></div>`).join("")
+    :`<p class="muted" style="margin:2px 0">区分はまだありません。</p>`;
+}
+function ppTierAdd(){ window.__ppTiers.push({id:uid(), name:"", price:null}); ppTierRender();
+  const ins=document.querySelectorAll('#pp_tiers input[type=text]'); if(ins.length) ins[ins.length-1].focus(); }
 function savePerfPrice(showId, perfId, clear){
   const show=DB.shows.find(s=>s.id===showId), p=findPerf(show,perfId);
   delete p.prices; delete p.ticketPrice;
+  // 料金区分：名前のあるものだけ残す（消した区分の割当は申込から外す）
+  const tiers=clear?[]:(window.__ppTiers||[]).filter(t=>String(t.name||"").trim()).map(t=>({id:t.id||uid(), name:String(t.name).trim(), price:t.price==null||t.price===""?null:Number(t.price)}));
+  if(tiers.length) p.priceTiers=tiers; else delete p.priceTiers;
+  const keep=new Set(tiers.map(t=>t.id));
+  for(const {en} of entriesOfPerf(show,p.id)) if(en.tierAlloc){
+    for(const k of Object.keys(en.tierAlloc)) if(!keep.has(k)) delete en.tierAlloc[k];
+    if(!Object.keys(en.tierAlloc).length) delete en.tierAlloc;
+  }
   if(!clear){
     const ins=[...document.querySelectorAll("#dlg .pp-in")];
     if(ins.length){
@@ -2839,6 +2874,55 @@ function classTotalsOf(show,perf,pool="g"){
     for(const [c,n] of Object.entries(en.classAlloc||{})) t[c]=(t[c]||0)+Number(n);
   return t;
 }
+/* ---------- 料金区分の割当（申込ごとに「どの区分を何枚」） ---------- */
+function openTierAllocDialog(perfId){
+  const show=allocShow(), perf=findPerf(show,perfId), tiers=perf.priceTiers||[];
+  if(!tiers.length){ alert("この回には料金区分がありません。公演タブの「💴 料金」で区分を作ってください。"); return; }
+  const list=entriesOfPerf(show,perf.id).filter(x=>!["ng","refunded","proposedNg"].includes(x.en.status));
+  if(!list.length){ alert("この回にはまだ申込がありません。"); return; }
+  const rows=list.map(({app,en})=>`<tr data-en="${en.id}" data-count="${en.count}">
+      <td><b>${esc(personName(app))}</b> <span class="muted">${en.count}枚${en.soken?"・🎌":""}</span><br><span class="tag st-${en.status==="ok"?"ok":"pending"}" style="font-size:10px">${ST_LABEL[en.status]||en.status}</span></td>
+      ${tiers.map(t=>`<td style="text-align:center"><input type="number" class="ta-in" data-tier="${t.id}" min="0" max="${en.count}" value="${en.tierAlloc?.[t.id]||""}" style="width:52px;text-align:center" oninput="taRecalc()"></td>`).join("")}
+      <td class="ta-row" style="text-align:right;white-space:nowrap"></td>
+    </tr>`).join("");
+  showDialog(`💴 料金区分の割当 ─ ${perfLabel(perf)}`, `
+    <p class="muted">申込ごとに、どの料金区分を何枚にするか入力してください。合計金額は右に出ます（返金の参考金額・座席の金額表示にも使われます）。</p>
+    <div style="overflow-x:auto"><table class="list" id="taTable">
+      <tr><th>お名前</th>${tiers.map(t=>`<th style="text-align:center">${esc(t.name)}<br><span style="font-weight:400">${t.price!=null?yen(t.price):"金額未設定"}</span></th>`).join("")}<th style="text-align:right">チケット代</th></tr>
+      ${rows}
+    </table></div>
+    <div id="taSummary" class="notice info" style="margin-top:8px"></div>
+    <div class="flex" style="margin-top:10px;justify-content:flex-end">
+      <button class="btn ghost" onclick="closeDialog()">キャンセル</button>
+      <button class="btn" onclick="taSave('${perfId}')">保存</button>
+    </div>`, ()=>{ window.__taCtx={tiers}; taRecalc(); });
+}
+function taRecalc(){
+  const {tiers}=window.__taCtx; const price=Object.fromEntries(tiers.map(t=>[t.id,t.price]));
+  let grand=0, unknown=false, mismatch=0; const used={};
+  document.querySelectorAll("#taTable tr[data-en]").forEach(tr=>{
+    let n=0, sum=0, unk=false;
+    tr.querySelectorAll(".ta-in").forEach(i=>{ const v=Number(i.value)||0; if(!v) return; n+=v; used[i.dataset.tier]=(used[i.dataset.tier]||0)+v;
+      if(price[i.dataset.tier]==null) unk=true; else sum+=price[i.dataset.tier]*v; });
+    const need=Number(tr.dataset.count), cell=tr.querySelector(".ta-row");
+    if(!n){ cell.innerHTML=`<span class="muted">未割当</span>`; return; }
+    if(n!==need) mismatch++;
+    cell.innerHTML=`${unk?"金額未設定あり":yen(sum)}${n!==need?`<br><span style="color:var(--warn);font-size:11px">${n}/${need}枚</span>`:""}`;
+    if(unk) unknown=true; else grand+=sum;
+  });
+  document.getElementById("taSummary").innerHTML=`区分ごとの枚数：${tiers.map(t=>`${esc(t.name)} ${used[t.id]||0}枚`).join("　")}`+
+    `<br>チケット代の合計：${unknown?"（金額未設定の区分があります）":yen(grand)}`+(mismatch?`　<span style="color:var(--warn)">⚠ 申込枚数と合わない方が${mismatch}名います</span>`:"");
+}
+function taSave(perfId){
+  const show=allocShow(), perf=findPerf(show,perfId);
+  const byId={}; for(const {en} of entriesOfPerf(show,perf.id)) byId[en.id]=en;
+  document.querySelectorAll("#taTable tr[data-en]").forEach(tr=>{
+    const en=byId[tr.dataset.en]; if(!en) return;
+    const a={}; tr.querySelectorAll(".ta-in").forEach(i=>{ const v=Number(i.value)||0; if(v>0) a[i.dataset.tier]=v; });
+    if(Object.keys(a).length) en.tierAlloc=a; else delete en.tierAlloc;
+  });
+  closeDialog(); rerender();
+}
 function openClassAllocDialog(perfId,pool="g"){
   const show=allocShow();
   const perf=findPerf(show,perfId);
@@ -3072,6 +3156,7 @@ function allocDetailHtml(show,p){
           <option value="s" ${allocPoolFilter==="s"?"selected":""}>🎌${esc(sokenOf(p).name)}のみ</option>
         </select>`:""}
         ${classesOfPerf(p)?`<button class="btn sub" onclick="openClassAllocDialog('${p.id}')">🎟 席種の割当</button>`:""}
+        ${p.priceTiers?.length?`<button class="btn sub" style="background:#2e6b3a" onclick="openTierAllocDialog('${p.id}')">💴 料金区分の割当</button>`:""}
         ${classesOfPerf(p,"s")?`<button class="btn sub" style="background:#4a7a54" onclick="openClassAllocDialog('${p.id}','s')">🎌 総見の席種割当</button>`:""}
         ${hasProposal?`<button class="btn" onclick="confirmProposals('${p.id}')">この回の案をすべて確定する</button>`:""}
       </div>
@@ -3553,7 +3638,7 @@ function renderSeatTab(){
     const need=Number(en.count), got=assignedCount(en.id);
     const keys=Object.entries(perf.seatAssign).filter(([k,v])=>v===en.id).map(([k])=>k);
     const seatsTxt=keys.map(k=>seatLabelOf(theater,k)).join("、");
-    const cost=keys.length?seatCostOf(show,theater,keys,perf):null;
+    const cost=tierCostOf(perf,en)||(keys.length?seatCostOf(show,theater,keys,perf):null);
     return `<div class="perf-card ${seatSelEntry===en.id?"sel":""}" onclick="seatSelEntry='${en.id}';seatMode='assign';renderSeatTab()">
       <div class="d">${esc(personName(app))} <span class="muted">${need}枚</span>${en.soken?` <span class="tag" style="background:#e8f0e4;color:#2e6b3a;font-size:10px">🎌${esc(sokenOf(perf)?.name||"総見")}</span>`:""}</div>
       <div class="${got>=need?"muted":""}" style="font-size:12px">${got>=need?"✓":""} 割当 ${got}/${need}枚</div>
@@ -4384,6 +4469,15 @@ function sokenPayNote(x){
 }
 // ご案内文の枚数行：席種割当があれば「S+席1枚・B席1枚」、なければ「◯枚」
 function msgCountLine(x){
+  // 料金区分（貸切公演など）を割り当てた方は「S前方（9,000円）2枚・S後方（7,000円）1枚　チケット代 計25,000円」
+  const perf=x.perf, ta=x.en?.tierAlloc;
+  if(perf?.priceTiers?.length && ta && Object.keys(ta).length){
+    const parts=[]; let total=0, known=true;
+    for(const t of perf.priceTiers){ const c=Number(ta[t.id])||0; if(!c) continue;
+      parts.push(`${t.name}${t.price!=null?`（${Number(t.price).toLocaleString()}円）`:""} ${c}枚`);
+      if(t.price==null) known=false; else total+=t.price*c; }
+    if(parts.length) return parts.join("・")+(known?`　チケット代 計${total.toLocaleString()}円`:"");
+  }
   const alloc=x.dispAlloc||x.alloc;
   if(alloc){
     const ks=Object.keys(alloc).filter(k=>alloc[k]>0);
@@ -4503,7 +4597,10 @@ function renderRefund(){
     const th=theaterOf(show);
     const classes=theaterClasses(th);
     const assignedKeys=p?Object.entries(p.seatAssign||{}).filter(([k,v])=>v===en.id).map(([k])=>k):[];
-    if(assignedKeys.length){
+    const tc=tierCostOf(p,en);
+    if(tc){
+      refBase=`チケット代 ${esc(tc.text)}${tc.total!=null?`＝${yen(tc.total)}`:""}`;
+    }else if(assignedKeys.length){
       const cost=seatCostOf(show,th,assignedKeys,p);
       refBase=`チケット代 ${esc(cost.text)}${cost.total!=null?`＝${yen(cost.total)}`:""}`;
     }else if(hasPerfPrice(p)){
