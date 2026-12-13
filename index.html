@@ -1225,9 +1225,10 @@ function hasCapSet(p){ return p.capacity!=null || !!p.classCaps; }
 // 回の表示用メモ〔S3・未定17〕を付け直す
 function updateCapNote(p){
   const parts=Object.entries(p.classCaps||{}).map(([c,n])=>`${c}${n}`);
+  for(const t of p.priceTiers||[]){ const n=Number(p.tierCaps?.[t.id])||0; if(n) parts.push(`${t.name}${n}`); }
   if(Number(p.extraCap)>0) parts.push(`未定${p.extraCap}`);
   const base=(p.note||"").replace(/〔[^〕]*〕/g,"").trim();
-  p.note=parts.length&&p.classCaps?(base?base+" ":"")+`〔${parts.join("・")}〕`:base;
+  p.note=parts.length&&(p.classCaps||p.tierCaps)?(base?base+" ":"")+`〔${parts.join("・")}〕`:base;
 }
 // 追加分を書き換えて付与枚数を計算し直す
 function setExtraCap(show, p, extra){
@@ -1422,6 +1423,17 @@ function openCapDialog(showId,perfId){
   const classes=theaterClasses(theaterOf(show));
   if(!classes){ alert("この劇場は一律料金のため、枚数欄に直接入力してください"); return; }
   const sk=sokenOf(p);
+  const tiers=p.priceTiers||[];
+  // 料金区分（貸切公演など）がある回は、区分ごとの枚数を入力できる
+  const tierSection=tiers.length?`
+    <div style="margin-top:6px;padding:8px 10px;background:#f3f9f5;border-radius:8px">
+      <label class="fld" style="font-weight:700;font-size:13px">💴 料金区分ごとの枚数</label>
+      <div class="row">
+        ${tiers.map(t=>`<div><label class="fld">${esc(t.name)}${t.price!=null?`<span class="muted">（${Number(t.price).toLocaleString()}円）</span>`:""}</label>
+          <input type="number" class="tcap-in" data-tier="${t.id}" min="0" value="${p.tierCaps?.[t.id]??""}" style="width:80px" oninput="capdTotal()"></div>`).join("")}
+      </div>
+      <p class="muted" style="margin:4px 0 0">区分で枚数を入れる場合、下の席種の欄・席種未定の欄は空欄にしてください（両方に入れると二重に数えます）。</p>
+    </div>`:"";
   const section=(pool,label,caps)=>`
     <div style="margin-top:6px">
       <label class="fld" style="font-weight:700;font-size:13px">${label}</label>
@@ -1434,7 +1446,8 @@ function openCapDialog(showId,perfId){
     </div>`;
   showDialog(`付与枚数（席種別） ─ ${perfLabel(p)}`, `
     <p class="muted">劇団から割り当てられた枚数を席種ごとに入力してください。公演途中でチケットが追加されたときも、ここで該当の席種に加算すればOKです（合計・振り分け・席種割当の枠すべてに反映されます）。</p>
-    ${section("g", sk?"🎫 一般席":"席種ごとの枚数", p.classCaps)}
+    ${tierSection}
+    ${section("g", sk?"🎫 一般席":(tiers.length?"席種ごとの枚数（料金区分を使う場合は空欄でOK）":"席種ごとの枚数"), p.classCaps)}
     <div class="row" style="margin-top:4px"><div><label class="fld">＋ 席種未定の追加分</label>
       <input type="number" id="capd-extra" min="0" value="${Number(p.extraCap)||""}" style="width:90px" oninput="capdTotal()"> 枚</div>
       <p class="muted" style="align-self:center">劇団の申込み表の回答で増えた枚数など。席種が決まったら上の席種に移して、ここを減らしてください。</p></div>
@@ -1452,7 +1465,8 @@ function capdTotal(){
     if(!el) continue;
     let t=0, any=false;
     document.querySelectorAll(`#dlg .capd-in[data-pool="${pool}"]`).forEach(i=>{ const v=Number(i.value); if(i.value!==""&&v>=0){ t+=v; any=true; } });
-    if(pool==="g"){ const ex=document.getElementById("capd-extra"); if(ex&&Number(ex.value)>0){ t+=Number(ex.value); any=true; } }
+    if(pool==="g"){ const ex=document.getElementById("capd-extra"); if(ex&&Number(ex.value)>0){ t+=Number(ex.value); any=true; }
+      document.querySelectorAll("#dlg .tcap-in").forEach(i=>{ const v=Number(i.value); if(i.value!==""&&v>=0){ t+=v; any=true; } }); }
     el.textContent=any?t+"枚":"—";
   }
 }
@@ -1472,7 +1486,11 @@ function saveCapDialog(showId,perfId){
   const extra=Math.max(0,Number(document.getElementById("capd-extra")?.value)||0);
   p.extraCap=extra;
   p.classCaps=g;
-  const tot=(g?Object.values(g).reduce((s,n)=>s+n,0):0)+extra;
+  // 料金区分ごとの枚数
+  const tc={}; document.querySelectorAll("#dlg .tcap-in").forEach(i=>{ const v=Number(i.value); if(i.value!==""&&v>0) tc[i.dataset.tier]=v; });
+  if(Object.keys(tc).length) p.tierCaps=tc; else delete p.tierCaps;
+  const tierTot=Object.values(tc).reduce((s,n)=>s+n,0);
+  const tot=(g?Object.values(g).reduce((s,n)=>s+n,0):0)+extra+tierTot;
   p.capacity=tot||null;
   updateCapNote(p);
   // 総見席（総見枠がある回のみ。総見名はそのまま保持し、枚数だけ更新）
@@ -2888,17 +2906,17 @@ function openTierAllocDialog(perfId){
   showDialog(`💴 料金区分の割当 ─ ${perfLabel(perf)}`, `
     <p class="muted">申込ごとに、どの料金区分を何枚にするか入力してください。合計金額は右に出ます（返金の参考金額・座席の金額表示にも使われます）。</p>
     <div style="overflow-x:auto"><table class="list" id="taTable">
-      <tr><th>お名前</th>${tiers.map(t=>`<th style="text-align:center">${esc(t.name)}<br><span style="font-weight:400">${t.price!=null?yen(t.price):"金額未設定"}</span></th>`).join("")}<th style="text-align:right">チケット代</th></tr>
+      <tr><th>お名前</th>${tiers.map(t=>`<th style="text-align:center">${esc(t.name)}<br><span style="font-weight:400">${t.price!=null?yen(t.price):"金額未設定"}</span><br><span id="ta-cap-${t.id}" style="font-weight:400"></span></th>`).join("")}<th style="text-align:right">チケット代</th></tr>
       ${rows}
     </table></div>
     <div id="taSummary" class="notice info" style="margin-top:8px"></div>
     <div class="flex" style="margin-top:10px;justify-content:flex-end">
       <button class="btn ghost" onclick="closeDialog()">キャンセル</button>
       <button class="btn" onclick="taSave('${perfId}')">保存</button>
-    </div>`, ()=>{ window.__taCtx={tiers}; taRecalc(); });
+    </div>`, ()=>{ window.__taCtx={tiers, caps:perf.tierCaps||{}}; taRecalc(); });
 }
 function taRecalc(){
-  const {tiers}=window.__taCtx; const price=Object.fromEntries(tiers.map(t=>[t.id,t.price]));
+  const {tiers, caps}=window.__taCtx; const price=Object.fromEntries(tiers.map(t=>[t.id,t.price]));
   let grand=0, unknown=false, mismatch=0; const used={};
   document.querySelectorAll("#taTable tr[data-en]").forEach(tr=>{
     let n=0, sum=0, unk=false;
@@ -2910,7 +2928,10 @@ function taRecalc(){
     cell.innerHTML=`${unk?"金額未設定あり":yen(sum)}${n!==need?`<br><span style="color:var(--warn);font-size:11px">${n}/${need}枚</span>`:""}`;
     if(unk) unknown=true; else grand+=sum;
   });
-  document.getElementById("taSummary").innerHTML=`区分ごとの枚数：${tiers.map(t=>`${esc(t.name)} ${used[t.id]||0}枚`).join("　")}`+
+  let over=false;
+  for(const t of tiers){ const el=document.getElementById("ta-cap-"+t.id); if(!el) continue; const cap=Number(caps?.[t.id])||0, u=used[t.id]||0;
+    el.textContent=cap?`${u}/${cap}枚`:`${u}枚`; el.style.color=cap&&u>cap?"var(--ng)":(cap&&u===cap?"var(--ok)":"inherit"); if(cap&&u>cap) over=true; }
+  document.getElementById("taSummary").innerHTML=(over?`<b style="color:var(--ng)">⚠ 区分の枚数を超えています。</b><br>`:"")+`区分ごとの枚数：${tiers.map(t=>`${esc(t.name)} ${used[t.id]||0}枚`).join("　")}`+
     `<br>チケット代の合計：${unknown?"（金額未設定の区分があります）":yen(grand)}`+(mismatch?`　<span style="color:var(--warn)">⚠ 申込枚数と合わない方が${mismatch}名います</span>`:"");
 }
 function taSave(perfId){
@@ -4494,7 +4515,10 @@ function buildMessage(show,a,onlyNew){
     // 複数行の付記は各行を字下げ（空行はそのまま空行に）
     const payBlock=payNote?("\n"+payNote.split("\n").map(l=>l?`　　${l}`:"").join("\n")):"";
     const seatKind=x.sokenName?`${x.sokenName}席 `:"";   // 総見席であることを席種の前に明記
-    return `　${fmtDate(x.perf.date).replace("(","（").replace(")","）")}${x.perf.time}公演${x.sokenName?`【${x.sokenName}】`:""}\n　　${seatKind}${msgCountLine(x)}${note?`\n　　${note}`:""}${payBlock}`;
+    // 貸切公演（注釈に「貸切」がある回、またはこの回だけの料金を設定した回）は料金の一言を添える
+    const kashikiri=(x.perf.label&&/貸切/.test(x.perf.label))||hasPerfPrice(x.perf);
+    const kashiNote=kashikiri?"\n　　※この回は貸切公演のため、チケット代金設定が通常と異なります。ご了承ください。":"";
+    return `　${fmtDate(x.perf.date).replace("(","（").replace(")","）")}${x.perf.time}公演${x.sokenName?`【${x.sokenName}】`:""}\n　　${seatKind}${msgCountLine(x)}${kashiNote}${note?`\n　　${note}`:""}${payBlock}`;
   }).join("\n");
   const wins=(show.pickupWindows||[]);
   let winHead="";
