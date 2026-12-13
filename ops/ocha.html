@@ -702,6 +702,8 @@ async function deleteApp(id){ if(!await ask("この申込を削除しますか�
 function parseExtraPeople(text){
   // 例：「伊藤沙織　いとうさおり」「居島花音、いじまかのん、藪彩音、やぶあやね」「北原花音きたはらかのん北原三代子きたはらみよこ」
   const out=[]; if(!text) return out;
+  // 「以上です。」「よろしくお願いします」などの結びの言葉は名前ではないので先に取り除く
+  text=String(text).normalize("NFKC").replace(/以上(です|になります|となります)?[。.!！]*|(どうぞ)?よろしく(お願い)?(いた|致)?(します|いたします|致します)?[。.!！]*/g," ");
   let cur=null;
   for(let chunk of String(text).split(/[\n\r、,，\/／]+/)){
     chunk=chunk.normalize("NFKC").replace(/(^|\s)\d+[\.．)）]\s*/g," ").trim();
@@ -709,7 +711,7 @@ function parseExtraPeople(text){
     if(/^[※＊*]/.test(chunk) || (chunk.length>12 && /です|ます|ください|夫婦|お願い|ので|代表|ご友人/.test(chunk))) continue;   // 注記は人数に入れない
     const toks=[];
     for(const t0 of chunk.replace(/[()（）「」]/g," ").split(/\s+/)){
-      const t=t0.replace(/(様|さま|さん)$/,""); if(!t) continue;
+      const t=t0.replace(/^\d{1,3}[\.．)）:：]?/,"").replace(/(様|さま|さん)$/,""); if(!t) continue;   // 先頭の番号（「6 吉山京花」の6）は名前に入れない
       // 区切りなしでつながった「漢字＋ふりがな」を分ける
       const parts=t.match(/[一-龥々〆ヶ]+[ぁ-ゖー]+/g);
       if(parts && parts.join("")===t && parts.every(p=>{ const m=p.match(/^([一-龥々〆ヶ]+)([ぁ-ゖー]+)$/); return m[2].length>=4 && m[2].length>=m[1].length*1.2; })){
@@ -857,7 +859,8 @@ function analyzeImportWorkbook(wb, sourceNote){
       const name=cleanName(g(col.name)); if(!name) continue;
       const comps=[];
       for(const c of col.comps){ const n=cleanName(g(c.n)); if(n) comps.push({name:n, kana:g(c.k).replace(/[　\s]+/g,"")}); }
-      comps.push(...parseExtraPeople(g(col.extra)));
+      const extraPeople=parseExtraPeople(g(col.extra));
+      comps.push(...extraPeople);
       const declared=String(g(col.ccount)).normalize("NFKC");
       const dn=/なし|^0/.test(declared)?0:(parseInt(declared)||0);
       let warn=null;
@@ -865,7 +868,7 @@ function analyzeImportWorkbook(wb, sourceNote){
       else if(declared && dn!==comps.length) warn=`同伴「${declared}」に対し名前は${comps.length}名分`;
       const answers={}; for(const o of col.others){ const v=g(o.i); if(v) answers[o.h.slice(0,40)]=v; }
       recs.push({ts:tsIso(row[col.ts]), email:g(col.email), name, kana:g(col.kana).replace(/[　\s]+/g,""), zip:g(col.zip).normalize("NFKC"), pref:g(col.pref), addr:g(col.addr),
-        phone:fixPhone(g(col.phone)), companions:comps, request:g(col.request), answers, countWarn:warn, extraRaw:g(col.extra)});
+        phone:fixPhone(g(col.phone)), companions:comps, request:g(col.request), answers, countWarn:warn, extraRaw:g(col.extra), extraPeople, declared});
     }
     const exist=eventApps().filter(a=>a.source==="form");
     const keyOf=x=>(x.ts||x.receivedAt)+"|"+nameKey(x.name);
@@ -883,10 +886,38 @@ function analyzeImportWorkbook(wb, sourceNote){
     pv.innerHTML=`${sourceNote?`<p class="muted">${esc(sourceNote)}</p>`:""}<div class="notice ok">シート「${esc(best.sn)}」から <b>${recs.length}件・${persons}名</b> を読み取りました（新規 ${newN}件 ／ 更新 ${recs.length-newN-mergedN}件${mergedN?` ／ 追加申込としてまとめ済み ${mergedN}件`:""}）。名簿と一致 ${matched}件。</div>
       ${gone.length?`<div class="notice warn">前回取り込んだのに今回のファイルに無い申込が ${gone.length}件あります（${gone.map(a=>esc(a.name)).join("、")}）。自動では消さないので、必要なら一覧で「キャンセル」にしてください。</div>`:""}
       ${warns.length?`<div class="notice warn"><b>同伴人数と名前の数が合わない申込 ${warns.length}件</b>（取込後「人数要確認」で絞り込めます）<br>${warns.map(x=>`${esc(x.name)}様：${esc(x.countWarn)}`).join("<br>")}</div>`:""}
-      ${extras.length?`<h3>「6人目以降」欄の読み取り結果</h3>${extras.map(x=>`<div class="muted" style="margin-bottom:6px"><b>${esc(x.name)}様</b>：「${esc(x.extraRaw)}」<br>→ ${x.companions.slice(5).map(c=>esc(c.name)+(c.kana?"（"+esc(c.kana)+"）":"")).join("、")||"読み取れず"}</div>`).join("")}<p class="muted">違っていたら取込後に「編集」で直せます。</p>`:""}`;
+      <div id="imp_fix"></div>`;
+    renderImportFix();
     document.getElementById("imp_go").style.display="";
   }
 }
+/* ---------- 取り込み前に、読み取った同伴者を1件ずつ直す ---------- */
+let impFixAll=false;
+function impNeedsCheck(x){ return !!(x.extraRaw || x.countWarn || x.edited); }
+function renderImportFix(){
+  const box=document.getElementById("imp_fix"); if(!box||!importCtx) return;
+  const recs=importCtx.recs;
+  const list=recs.map((x,i)=>({x,i})).filter(o=>impFixAll||impNeedsCheck(o.x));
+  const need=recs.filter(impNeedsCheck).length;
+  box.innerHTML=`<h3 style="margin-top:14px">✏ 読み取り結果の確認・修正</h3>
+    <p class="muted" style="margin:2px 0 6px">「6人目以降」欄がある申込や、人数が合わない申込（${need}件）を表示しています。違うところはここで直してから取り込めます。直した申込は、次回取り込み直しても上書きされません。</p>
+    <label style="font-size:13px;display:block;margin-bottom:6px"><input type="checkbox" ${impFixAll?"checked":""} onchange="impFixAll=this.checked;renderImportFix()"> すべての申込（${recs.length}件）を表示して直す</label>
+    ${list.length?list.map(({x,i})=>`<div class="card" style="padding:10px 12px;margin:8px 0;${x.edited?"border-color:var(--accent)":""}">
+      <div class="flex" style="justify-content:space-between"><span><b>${esc(x.name)}様</b>${x.kana?`（${esc(x.kana)}）`:""}　同伴 <b>${x.companions.filter(c=>c.name.trim()).length}名</b>${x.declared?`<span class="muted">（申込時の回答「${esc(x.declared)}」）</span>`:""}</span>${x.edited?`<span class="muted" style="color:var(--accent)">✏ 修正済み</span>`:""}</div>
+      ${x.countWarn&&!x.edited?`<div class="muted" style="color:var(--ng)">⚠ ${esc(x.countWarn)}</div>`:""}
+      ${x.extraRaw?`<div class="req">6人目以降の欄：「${esc(x.extraRaw)}」</div>`:""}
+      <div style="margin-top:6px">${x.companions.map((c,j)=>`<div class="flex" style="flex-wrap:nowrap;margin:3px 0;gap:6px">
+        <span class="muted" style="width:3.2em;flex:none">${j+1}人目</span>
+        <input type="text" value="${esc(c.name)}" placeholder="お名前" style="flex:1;min-width:0" oninput="impEdit(${i},${j},'name',this.value)" onchange="renderImportFix()">
+        <input type="text" value="${esc(c.kana||"")}" placeholder="ふりがな" style="flex:1;min-width:0" oninput="impEdit(${i},${j},'kana',this.value)" onchange="renderImportFix()">
+        <button class="btn sm ghost" style="flex:none" title="この方を外す" onclick="impDel(${i},${j})">✕</button></div>`).join("")||`<div class="muted">同伴者なし</div>`}
+        <button class="btn sm ghost" style="margin-top:4px" onclick="impAdd(${i})">＋ 同伴者を追加</button></div>
+    </div>`).join(""):`<p class="muted">確認が必要な申込はありません。</p>`}`;
+}
+function impEdit(i,j,field,v){ const x=importCtx.recs[i]; x.companions[j][field]=v; if(!x.edited){ x.edited=true; } }
+function impDel(i,j){ const x=importCtx.recs[i]; x.companions.splice(j,1); x.edited=true; renderImportFix(); }
+function impAdd(i){ const x=importCtx.recs[i]; x.companions.push({name:"",kana:""}); x.edited=true; renderImportFix();
+  const ins=document.querySelectorAll(`#imp_fix input[oninput^="impEdit(${i},"]`); if(ins.length) ins[ins.length-2].focus(); }
 function runImport(){
   const recs=importCtx?.recs||[]; let add=0, upd=0;
   const keyOf=x=>(x.ts||x.receivedAt)+"|"+nameKey(x.name);
@@ -899,7 +930,12 @@ function runImport(){
     const before=a.companions?headcount(a):null;
     Object.assign(a,{ts:r.ts, receivedAt:r.ts, email:r.email, name:r.name, kana:r.kana, zip:r.zip, pref:r.pref, addr:r.addr, phone:r.phone, answers:r.answers});
     // 手で直した・まとめた申込は、同伴者と要望を上書きしない
-    if(!a.locked){ a.companions=r.companions; a.countWarn=r.countWarn; a.request=r.request; }
+    if(r.edited){
+      // 取り込み前の画面で直した同伴者を使い、以後の取り込み直しで上書きしないよう固定する
+      a.companions=r.companions.filter(c=>String(c.name||"").trim()).map(c=>({name:c.name.trim(), kana:String(c.kana||"").replace(/[　\s]+/g,"")}));
+      a.countWarn=null; if(!a.locked) a.request=r.request; a.locked=true;
+    }
+    else if(!a.locked){ a.companions=r.companions; a.countWarn=r.countWarn; a.request=r.request; }
     const n=headcount(a); if(a.together==null || a.together===before || a.together>n) a.together=n;
     const p=findPersonMatch(a.name,a.phone,a.kana); a.personId=p?p.id:null;
   }
