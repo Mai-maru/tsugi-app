@@ -1295,6 +1295,11 @@ function defaultSokenNote(name){
   if(noKaifuku) return s.sokenNoteFF!=null ? s.sokenNoteFF : BUILTIN_SOKEN_NOTE_FF;
   return s.sokenNoteDefault!=null ? s.sokenNoteDefault : BUILTIN_SOKEN_NOTE;
 }
+// 総見のお土産代（1枚あたり）：総見の設定で入力した金額。空欄なら既定の500円
+function sokenGiftPrice(perf){
+  const s=sokenOf(perf); if(!s) return 0;
+  return s.giftPrice!=null&&s.giftPrice!=="" ? Number(s.giftPrice)||0 : SOUVENIR_PRICE;
+}
 function sokenNoteOf(perf){
   const s=sokenOf(perf); if(!s) return "";
   return s.note!=null ? s.note : defaultSokenNote(s.name);
@@ -1520,6 +1525,9 @@ function openSokenDialog(showId,perfId){
       ? `<p class="notice info">枚数（一般席・総見席）は、一覧の「✎ 席種別に入力」からまとめて入力します。ここでは総見名だけを設定してください。${sk.capacity!=null?`<br>現在の総見枠：${sk.capacity}枚${sk.classCaps?`（${esc(Object.entries(sk.classCaps).map(([c,n])=>`${c}${n}`).join("・"))}）`:""}`:""}</p>`
       : `<div class="row" style="margin-top:10px"><div><label class="fld">総見枠の枚数</label>
           <input type="number" id="sk_cap" min="0" value="${sk.capacity??""}" style="width:100px"> 枚</div></div>`}
+    <div class="row" style="margin-top:12px"><div><label class="fld">お土産代（1枚あたり）</label>
+      <input type="number" id="sk_gift" min="0" step="100" value="${sk.giftPrice??""}" placeholder="${SOUVENIR_PRICE}" style="width:110px"> 円</div></div>
+    <p class="muted" style="margin:2px 0 0">ご案内文で「＋お土産代（○円）○名様分」と枚数分を計算して出します。空欄なら${SOUVENIR_PRICE}円、お土産がない総見は 0 を入れてください。</p>
     <label class="fld" style="margin-top:12px">ご案内文に付ける文言（この総見用）</label>
     <p class="muted" style="margin:2px 0 4px">この総見の確定者へのご案内文に差し込まれます。総見ごとに自由に編集できます（空欄にすると付記なし）。</p>
     <textarea id="sk_note" rows="5" style="width:100%;font-size:13px;font-family:inherit">${esc(sk.note!=null?sk.note:defaultSokenNote(sk.name||""))}</textarea>
@@ -1540,13 +1548,15 @@ function saveSokenDialog(showId,perfId){
   const prev=p.soken||{};
   const noteEl=document.getElementById("sk_note");
   const note=noteEl?noteEl.value:(prev.note!=null?prev.note:undefined);
+  const giftV=document.getElementById("sk_gift")?.value??"";
+  const giftPrice=giftV===""?null:Math.max(0,Number(giftV)||0);
   const capEl=document.getElementById("sk_cap");   // 非席種劇場のみ存在
   if(capEl){
     const v=capEl.value;
-    p.soken={name, capacity:v===""?null:Number(v), classCaps:null, note};
+    p.soken={name, capacity:v===""?null:Number(v), classCaps:null, note, giftPrice};
   }else{
     // 席種劇場：枚数は「✎席種別に入力」で管理。既存の枚数はそのまま保持
-    p.soken={name, capacity:prev.capacity??null, classCaps:prev.classCaps??null, note};
+    p.soken={name, capacity:prev.capacity??null, classCaps:prev.classCaps??null, note, giftPrice};
   }
   closeDialog(); rerender();
 }
@@ -4561,9 +4571,9 @@ function msgCountLine(x){
   for(const t of perf?.priceTiers||[]){ const c=Number(ta[t.id])||0; if(!c) continue;
     parts.push(`${t.name}${t.price!=null?`（${Number(t.price).toLocaleString()}円）`:""} ${c}枚`);
     if(t.price==null) known=false; else total+=t.price*c; any=true; }
-  // 総見席：お土産代（1枚あたり）を枚数分足して表示する。付記に別の金額が書いてあればそちらを使う
+  // 総見席：お土産代（1枚あたり・総見の設定で入力）を枚数分足して表示する
   let gift=0;
-  if(x.sokenName){ const m=(sokenPayNote(x)||"").match(/お土産代([\d,]+)円/); const unit=m?Number(m[1].replace(/,/g,"")):SOUVENIR_PRICE; gift=unit*(Number(x.count)||0); }
+  if(x.sokenName){ gift=sokenGiftPrice(x.perf)*(Number(x.count)||0); }
   x._gift=gift;
   x._cost=(any&&known)?total+gift:null;   // ご案内文の合計金額用（不明なら null）
   if(!any){
