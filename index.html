@@ -1284,7 +1284,7 @@ function showOf(app){ return DB.shows.find(s=>s.id===app.showId); }
 function sokenOf(perf){ return perf&&perf.soken&&perf.soken.name?perf.soken:null; }
 function sokenCapOf(perf){ const s=sokenOf(perf); return s&&s.capacity!=null?Number(s.capacity):null; }
 // 総見席の付記文言の初期文（工場出荷時）。設定タブで変更したものが DB.settings に入る。
-const BUILTIN_SOKEN_NOTE="※総見席は今公演の会服着用の上でのご観劇のご協力をお願いしております。つきましては、今公演の会服をお持ちでない方は、上記に加えて会服代5,000円（お一人につき）を併せてお振込みくださいますようお願いいたします。";
+const BUILTIN_SOKEN_NOTE="※総見席でのご観劇時は、今公演の会服着用のご協力をお願いしております。今公演の会服をお持ちでない方は、上記に加えて会服代5,000円（お一人につき）を併せてお振込みくださいますようお願いいたします。";
 const SOUVENIR_PRICE=500;   // 総見席のお土産代（1枚あたり）
 const BUILTIN_SOKEN_NOTE_FF="※総見席のお取次ぎにつきましては、チケット代金に加え、1枚につきお土産代500円を併せてお振込みくださいますようお願いいたします。";
 // 総見ごとのご案内文の付記文言。soken.note があればそれ、無ければ総見名に応じた「既定文」（設定タブで変更可）。
