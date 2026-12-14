@@ -78,10 +78,12 @@ const PW_KEY  = "isolla_tsugi_pw";
 const CAST = "美空真瑠";
 // 定型文の初期値（サーバーに保存が無いときのフォールバック。編集はサーバー＝skystageに保存）
 const DEF_TPL = {
-  title: "🌸 タカラヅカスカイステージ 真瑠くん出演情報 🌸",
-  intro: "CERCLE Mi-Sol-La 会員のみなさまへ✨\n真瑠くんがタカラヅカスカイステージで出演・関連する放送をまとめました。ご視聴・録画のご参考にぜひお役立てください！",
-  footer: "──────────\nご視聴後はぜひご感想をSNSなどにシェアして真瑠くんの出演番組を応援いただけますと幸いです😊\n※放送日時は変更になる場合があります。最新はスカイステージ番組表でご確認ください。\n※番組画面のアップロードなど著作権・肖像権侵害行為やネタバレ行為はなさらないよう十分ご注意ください。",
+  title: "🌸スカイステージ 出演情報🌸",
+  intro: "真瑠くん番組出演情報をまとめました。ご視聴・録画にお役立てください😊",
+  footer: "─\nご視聴後はぜひ感想をSNS投稿にシェアして応援してください😊\n※最新情報は公式番組表もご確認ください。\n※番組画面アップなど著作権・肖像権侵害行為やネタバレ行為は禁止です。",
 };
+const LINE_LIMIT = 500;   // 公式LINEの1通あたりの文字数上限
+function charLen(t){ return [...String(t||"")].length; }   // 絵文字も1文字として数える
 let PASSWORD = null;
 let allRows = [], mode = "custom", loading = false, lastFetch = null;
 let cStart = "", cEnd = "";   // 期間を指定（custom）の開始日・終了日
@@ -126,19 +128,43 @@ function filtered(){
 function minTxt(r){ return r.minutes?`（${r.minutes}分）`:""; }
 function jimakuTxt(r){ return r.jimaku?" [字幕]":""; }
 // LINE配信文のひな形（Maiさんの文面）。真瑠くん／タカラヅカスカイステージ表記・SNS応援・著作権の注意つき
-function fmtRow(r){ const d=r._dt; return `📺 ${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]}) ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}〜 ${r.title}${minTxt(r)}${jimakuTxt(r)}`; }
+function fmtRow(r, seen){
+  const d=r._dt;
+  let title=String(r.title||"").trim();
+  const m=title.match(/^(.+?)\s*(「[^「」]*」)$/);
+  if(m && seen){ if(seen.has(title)) title=m[1]; else seen.add(title); }
+  return `📺 ${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]}) ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")} ${title}`;
+}
 function weeksSpan(rows){ if(!rows.length) return 0; const a=rows[0]._dt, b=rows[rows.length-1]._dt; const days=Math.floor((b-a)/86400000)+1; return Math.max(1, Math.ceil(days/7)); }
 function dateLineOf(rows){
   const now=new Date();
-  if(mode==="custom" && cStart && cEnd){ const s=new Date(cStart+"T00:00:00"), e=new Date(cEnd+"T00:00:00"); return `（${s.getMonth()+1}/${s.getDate()}〜${e.getMonth()+1}/${e.getDate()} の放送）`; }
-  if(mode==="all"){ if(!rows.length) return `（${now.getMonth()+1}月${now.getDate()}日 時点）`; const a=rows[0]._dt, b=rows[rows.length-1]._dt; return `（${a.getMonth()+1}/${a.getDate()}〜${b.getMonth()+1}/${b.getDate()}・約${weeksSpan(rows)}週間分）`; }
+  if(mode==="custom" && cStart && cEnd){ const s=new Date(cStart+"T00:00:00"), e=new Date(cEnd+"T00:00:00"); return `（${s.getMonth()+1}/${s.getDate()}〜${e.getMonth()+1}/${e.getDate()}分）`; }
+  if(mode==="all"){ if(!rows.length) return `（${now.getMonth()+1}月${now.getDate()}日 時点）`; const a=rows[0]._dt, b=rows[rows.length-1]._dt; return `（${a.getMonth()+1}/${a.getDate()}〜${b.getMonth()+1}/${b.getDate()}分）`; }
   return `（${now.getMonth()+1}月${now.getDate()}日 時点）`;
 }
-function buildText(rows){
+function buildParts(rows){
   const T = tpl || DEF_TPL;
-  const body = rows.length ? rows.map(fmtRow).join("\n") : "（対象の放送は見つかりませんでした）";
-  return `${T.title}\n${dateLineOf(rows)}\n\n${T.intro}\n\n${body}\n\n${T.footer}`;
+  const seen=new Set();
+  const lines = rows.length ? rows.map(r=>fmtRow(r,seen)) : ["（対象の放送は見つかりませんでした）"];
+  const head = `${T.title}\n${dateLineOf(rows)}\n\n${T.intro}\n\n`;
+  const foot = `\n${T.footer}`;
+  const whole = head+lines.join("\n")+foot;
+  if(charLen(whole)<=LINE_LIMIT) return [whole];
+  // 分ける：1通目＝見出し＋導入＋放送、最後の通＝放送＋締め。途中は「（続き）」から始める
+  const parts=[]; let cur=head, n=0;
+  for(let k=0;k<lines.length;k++){
+    const isLast=k===lines.length-1;
+    const add=(n?"\n":"")+lines[k];
+    const need=charLen(cur+add)+(isLast?charLen(foot):0);
+    if(n>0 && need>LINE_LIMIT){ parts.push(cur); cur="（続き）\n"; n=0; k--; continue; }
+    cur+=add; n++;
+  }
+  cur+=foot;
+  if(charLen(cur)>LINE_LIMIT && n>0){ /* 締めだけ次の通へ */ parts.push(cur.slice(0,cur.length-foot.length)); cur=foot.replace(/^\n/,""); }
+  parts.push(cur);
+  return parts;
 }
+function buildText(rows){ return buildParts(rows).join("\n\n"); }
 
 /* ---------- 画面 ---------- */
 function renderShell(){
@@ -215,7 +241,7 @@ function render(){
   if(cr){ cr.style.display = mode==="custom" ? "flex" : "none";
     if(mode==="custom"){
       if(!cStart) cStart=todayStr();
-      if(!cEnd) cEnd=addDays(todayStr(),13);
+      if(!cEnd) cEnd=addDays(todayStr(),6);
       const f=document.getElementById("cFrom"), t=document.getElementById("cTo");
       if(f && f.value!==cStart) f.value=cStart;
       if(t && t.value!==cEnd) t.value=cEnd;
@@ -226,7 +252,7 @@ function render(){
   const el=document.getElementById("result"); if(!el) return;
   if(!allRows.length){ el.innerHTML=`<div class="notice info">「最新を取得」で放送予定を読み込みます。</div>`; return; }
   const rows=filtered();
-  const txt=buildText(rows);
+  const parts=buildParts(rows);
   // 参考リスト（日ごと）
   let listHtml="", cur=null;
   for(const r of rows){ const d=r._dt; const key=d.toDateString();
@@ -235,21 +261,28 @@ function render(){
   }
   if(!rows.length) listHtml=`<div class="muted" style="padding:6px">対象の放送はありません。</div>`;
   el.innerHTML=`
-  <div class="card">
+  ${parts.length>1?`<div class="notice warn">公式LINEの1通${LINE_LIMIT}文字を超えるため、${parts.length}通に分けました。1通ずつコピーして、続けて送ってください（1回の配信に複数の吹き出しを入れられます）。</div>`:""}
+  ${parts.map((t,k)=>`<div class="card">
     <div class="row" style="justify-content:space-between">
-      <b>LINE配信文（このままコピーできます）</b>
-      <button class="btn sm" onclick="copyDraft()">📋 コピー</button>
+      <b>LINE配信文${parts.length>1?`（${k+1}通目／${parts.length}通）`:"（このままコピーできます）"}</b>
+      <button class="btn sm" onclick="copyDraft(${k})">📋 コピー</button>
     </div>
-    <textarea id="draft" rows="16" style="margin-top:8px">${esc(txt)}</textarea>
-    <p class="muted" style="margin-top:6px">文面はここで直接直せます。コピーしてLINEに貼り付けてください。対象 ${rows.length}件。</p>
-  </div>
+    <textarea id="draft${k}" class="draft" rows="${Math.min(22,t.split("\n").length+2)}" style="margin-top:8px" oninput="updCount(${k})">${esc(t)}</textarea>
+    <p class="muted" style="margin-top:6px"><span id="cnt${k}"></span>　文面はここで直接直せます。コピーしてLINEに貼り付けてください。${k===0?`対象 ${rows.length}件。`:""}</p>
+  </div>`).join("")}
   <div class="card">
     <b>放送一覧（参考）</b>
     <div style="margin-top:6px">${listHtml}</div>
   </div>`;
+  parts.forEach((_,k)=>updCount(k));
 }
-function copyDraft(){
-  const t=document.getElementById("draft"); if(!t) return;
+function updCount(k){
+  const t=document.getElementById("draft"+k), c=document.getElementById("cnt"+k); if(!t||!c) return;
+  const n=charLen(t.value);
+  c.innerHTML = n>LINE_LIMIT ? `<b style="color:var(--ng)">${n}／${LINE_LIMIT}文字（${n-LINE_LIMIT}文字オーバー）</b>` : `${n}／${LINE_LIMIT}文字`;
+}
+function copyDraft(k){
+  const t=document.getElementById("draft"+(k||0)); if(!t) return;
   const txt=t.value;
   const done=()=>toast("コピーしました");
   if(navigator.clipboard?.writeText){ navigator.clipboard.writeText(txt).then(done).catch(()=>{ t.select(); try{document.execCommand("copy");}catch(e){} done(); }); }

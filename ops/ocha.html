@@ -335,7 +335,7 @@ function yen(n){ return Number(n||0).toLocaleString("ja-JP")+"円"; }
 const WD=["日","月","火","水","木","金","土"];
 function fmtDate(iso){ if(!iso) return ""; const d=new Date(iso+"T00:00:00"); return `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日(${WD[d.getDay()]})`; }
 function fmtShort(iso){ if(!iso) return ""; const d=new Date(iso+"T00:00:00"); return `${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]})`; }
-function cleanName(s){ s=String(s??"").replace(/[　\s]+/g," ").trim(); const i=s.indexOf("様"); if(i>0) s=s.slice(0,i); return s.replace(/(さま|さん|殿)$/,"").trim(); }
+function cleanName(s){ s=String(s??"").replace(/[　\s]+/g,m=>m.includes("　")?"　":" ").trim(); const i=s.indexOf("様"); if(i>0) s=s.slice(0,i); return s.replace(/(さま|さん|殿)$/,"").trim(); }
 const ITAIJI={"淺":"浅","﨑":"崎","嵜":"崎","髙":"高","邊":"辺","邉":"辺","齋":"斎","齊":"斉","德":"徳","惠":"恵","榮":"栄","眞":"真","廣":"広","濱":"浜","櫻":"桜","藏":"蔵","瀨":"瀬","國":"国","團":"団","澤":"沢","龍":"竜","冨":"富","槇":"槙","峯":"峰"};
 function nameKey(s){ return cleanName(s).normalize("NFKC").replace(/[　\s]/g,""); }
 function looseKey(s){ return nameKey(s).replace(/./g,c=>ITAIJI[c]||c); }
@@ -858,7 +858,7 @@ function analyzeImportWorkbook(wb, sourceNote){
       const row=rows[r]; const g=i=>i>=0?cellStr(row[i]):"";
       const name=cleanName(g(col.name)); if(!name) continue;
       const comps=[];
-      for(const c of col.comps){ const n=cleanName(g(c.n)); if(n) comps.push({name:n, kana:g(c.k).replace(/[　\s]+/g,"")}); }
+      for(const c of col.comps){ const n=cleanName(g(c.n)); if(n) comps.push({name:n, kana:g(c.k).trim()}); }   // ふりがなも書かれたとおり（照合はスペースを無視して行う）
       const extraPeople=parseExtraPeople(g(col.extra));
       comps.push(...extraPeople);
       const declared=String(g(col.ccount)).normalize("NFKC");
@@ -867,7 +867,7 @@ function analyzeImportWorkbook(wb, sourceNote){
       if(/以上/.test(declared)){ if(comps.length<dn) warn=`同伴「${declared}」に対し名前は${comps.length}名分`; }
       else if(declared && dn!==comps.length) warn=`同伴「${declared}」に対し名前は${comps.length}名分`;
       const answers={}; for(const o of col.others){ const v=g(o.i); if(v) answers[o.h.slice(0,40)]=v; }
-      recs.push({ts:tsIso(row[col.ts]), email:g(col.email), name, kana:g(col.kana).replace(/[　\s]+/g,""), zip:g(col.zip).normalize("NFKC"), pref:g(col.pref), addr:g(col.addr),
+      recs.push({ts:tsIso(row[col.ts]), email:g(col.email), name, kana:g(col.kana).trim(), zip:g(col.zip).normalize("NFKC"), pref:g(col.pref), addr:g(col.addr),
         phone:fixPhone(g(col.phone)), companions:comps, request:g(col.request), answers, countWarn:warn, extraRaw:g(col.extra), extraPeople, declared});
     }
     const exist=eventApps().filter(a=>a.source==="form");
@@ -906,10 +906,10 @@ function renderImportFix(){
       <div class="flex" style="justify-content:space-between"><span><b>${esc(x.name)}様</b>${x.kana?`（${esc(x.kana)}）`:""}　同伴 <b>${x.companions.filter(c=>c.name.trim()).length}名</b>${x.declared?`<span class="muted">（申込時の回答「${esc(x.declared)}」）</span>`:""}</span>${x.edited?`<span class="muted" style="color:var(--accent)">✏ 修正済み</span>`:""}</div>
       ${x.countWarn&&!x.edited?`<div class="muted" style="color:var(--ng)">⚠ ${esc(x.countWarn)}</div>`:""}
       ${x.extraRaw?`<div class="req">6人目以降の欄：「${esc(x.extraRaw)}」</div>`:""}
-      <div style="margin-top:6px">${x.companions.map((c,j)=>`<div class="flex" style="flex-wrap:nowrap;margin:3px 0;gap:6px">
+      <div style="margin-top:6px">${x.companions.map((c,j)=>`<div style="display:flex;flex-wrap:wrap;align-items:center;margin:6px 0;gap:6px;padding-bottom:6px;border-bottom:1px dashed var(--line,#eee)">
         <span class="muted" style="width:3.2em;flex:none">${j+1}人目</span>
-        <input type="text" value="${esc(c.name)}" placeholder="お名前" style="flex:1;min-width:0" oninput="impEdit(${i},${j},'name',this.value)" onchange="renderImportFix()">
-        <input type="text" value="${esc(c.kana||"")}" placeholder="ふりがな" style="flex:1;min-width:0" oninput="impEdit(${i},${j},'kana',this.value)" onchange="renderImportFix()">
+        <input type="text" value="${esc(c.name)}" placeholder="お名前" style="flex:1 1 11em;min-width:11em" oninput="impEdit(${i},${j},'name',this.value)" onchange="renderImportFix()">
+        <input type="text" value="${esc(c.kana||"")}" placeholder="ふりがな" style="flex:1 1 11em;min-width:11em" oninput="impEdit(${i},${j},'kana',this.value)" onchange="renderImportFix()">
         <button class="btn sm ghost" style="flex:none" title="この方を外す" onclick="impDel(${i},${j})">✕</button></div>`).join("")||`<div class="muted">同伴者なし</div>`}
         <button class="btn sm ghost" style="margin-top:4px" onclick="impAdd(${i})">＋ 同伴者を追加</button></div>
     </div>`).join(""):`<p class="muted">確認が必要な申込はありません。</p>`}`;
@@ -932,7 +932,7 @@ function runImport(){
     // 手で直した・まとめた申込は、同伴者と要望を上書きしない
     if(r.edited){
       // 取り込み前の画面で直した同伴者を使い、以後の取り込み直しで上書きしないよう固定する
-      a.companions=r.companions.filter(c=>String(c.name||"").trim()).map(c=>({name:c.name.trim(), kana:String(c.kana||"").replace(/[　\s]+/g,"")}));
+      a.companions=r.companions.filter(c=>String(c.name||"").trim()).map(c=>({name:c.name.trim(), kana:String(c.kana||"").trim()}));
       a.countWarn=null; if(!a.locked) a.request=r.request; a.locked=true;
     }
     else if(!a.locked){ a.companions=r.companions; a.countWarn=r.countWarn; a.request=r.request; }
