@@ -144,7 +144,10 @@ function fmtRow(r, seen){
   let title=shortTitle(r.title);
   const m=title.match(/^(.+?)\s*(「[^「」]*」)$/);
   if(m && seen){ if(seen.has(title)) title=m[1]; else seen.add(title); }
-  return `📺 ${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]}) ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")} ${title}`;
+  // 文字数を節約：要らない半角スペースは入れない。日本語どうしの間のスペースも詰める（英単語の間は残す）
+  title=title.replace(/([^\x00-\x7F]) +(?=[^\x00-\x7F])/g,"$1");
+  const hm=`${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
+  return `📺${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]})${hm}${/^[0-9A-Za-z]/.test(title)?" ":""}${title}`;
 }
 function weeksSpan(rows){ if(!rows.length) return 0; const a=rows[0]._dt, b=rows[rows.length-1]._dt; const days=Math.floor((b-a)/86400000)+1; return Math.max(1, Math.ceil(days/7)); }
 function dateLineOf(rows){
