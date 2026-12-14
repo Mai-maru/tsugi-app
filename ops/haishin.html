@@ -80,7 +80,7 @@ const CAST = "美空真瑠";
 const DEF_TPL = {
   title: "🌸スカイステージ 出演情報🌸",
   intro: "真瑠くん番組出演情報をまとめました。ご視聴・録画にお役立てください😊",
-  footer: "─\nご視聴後はぜひ感想をSNS投稿にシェアして応援してください😊\n※最新情報は公式番組表もご確認ください。\n※番組画面アップなど著作権・肖像権侵害行為やネタバレ行為は禁止です。",
+  footer: "─\nご視聴後は感想をぜひSNS等にシェアして応援いただけますと幸いです😊\n※最新情報は公式番組表もご確認ください。\n※番組画面投稿など著作権・肖像権侵害行為やネタバレ行為は禁止です。",
 };
 const LINE_LIMIT = 500;   // 公式LINEの1通あたりの文字数上限
 function charLen(t){ return [...String(t||"")].length; }   // 絵文字も1文字として数える
@@ -128,9 +128,19 @@ function filtered(){
 function minTxt(r){ return r.minutes?`（${r.minutes}分）`:""; }
 function jimakuTxt(r){ return r.jimaku?" [字幕]":""; }
 // LINE配信文のひな形（Maiさんの文面）。真瑠くん／タカラヅカスカイステージ表記・SNS応援・著作権の注意つき
+// 番組名を短くする：「#3」などの回数と、「('21年花組・宝塚大劇場)」のような年・劇場の（ ）を省く。
+// 新人公演の放送だけは、いつ・どこの公演か分かるように（ ）を残す
+const PLACE_RE=/['’‘]\d|\d{2,4}年|劇場|宝塚|東京|梅田|博多|御園|名古屋|全国ツアー|千秋楽|ライブ中継|公演|花組|月組|雪組|星組|宙組|専科/;
+function shortTitle(t){
+  t=String(t||"").trim();
+  if(/新人公演/.test(t)) return t;
+  t=t.replace(/\s*[#＃]\s*\d+\s*/g," ");
+  t=t.replace(/\s*[（(]([^（）()]*)[）)]/g,(m,inner)=>PLACE_RE.test(inner)?"":m);
+  return t.replace(/\s{2,}/g," ").replace(/\s+(「)/g,"$1").trim();
+}
 function fmtRow(r, seen){
   const d=r._dt;
-  let title=String(r.title||"").trim();
+  let title=shortTitle(r.title);
   const m=title.match(/^(.+?)\s*(「[^「」]*」)$/);
   if(m && seen){ if(seen.has(title)) title=m[1]; else seen.add(title); }
   return `📺 ${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]}) ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")} ${title}`;
