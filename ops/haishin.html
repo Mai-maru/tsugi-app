@@ -135,6 +135,7 @@ function shortTitle(t){
   t=String(t||"").trim();
   if(/新人公演/.test(t)) return t;
   t=t.replace(/\s*[#＃]\s*\d+\s*/g," ");
+  t=t.replace(/\s*[（(\[［【]\s*字幕[^）)\]］】]*[）)\]］】]/g,"");   // （字幕）［字幕］【字幕】は省く
   t=t.replace(/\s*[（(]([^（）()]*)[）)]/g,(m,inner)=>PLACE_RE.test(inner)?"":m);
   return t.replace(/\s{2,}/g," ").replace(/\s+(「)/g,"$1").trim();
 }
