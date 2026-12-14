@@ -79,8 +79,8 @@ const CAST = "美空真瑠";
 // 定型文の初期値（サーバーに保存が無いときのフォールバック。編集はサーバー＝skystageに保存）
 const DEF_TPL = {
   title: "🌸スカイステージ 出演情報🌸",
-  intro: "真瑠くん番組出演情報をまとめました。ご視聴・録画にお役立てください😊",
-  footer: "─\nご視聴後は感想をぜひSNS等にシェアして応援いただけますと幸いです😊\n※最新情報は公式番組表もご確認ください。\n※番組画面投稿など著作権・肖像権侵害行為やネタバレ行為は禁止です。",
+  intro: "今週の真瑠くん出演情報です。ご視聴・録画にお役立てください😊",
+  footer: "─\nご視聴後は感想をSNS等に投稿してぜひ応援いただけますと幸いです😊\n※最新情報は公式HPもご確認ください。\n※番組画面アップなど著作権・肖像権侵害やネタバレ行為は禁止です。",
 };
 const LINE_LIMIT = 500;   // 公式LINEの1通あたりの文字数上限
 function charLen(t){ return [...String(t||"")].length; }   // 絵文字も1文字として数える
@@ -144,10 +144,9 @@ function fmtRow(r, seen){
   let title=shortTitle(r.title);
   const m=title.match(/^(.+?)\s*(「[^「」]*」)$/);
   if(m && seen){ if(seen.has(title)) title=m[1]; else seen.add(title); }
-  // 文字数を節約：要らない半角スペースは入れない。日本語どうしの間のスペースも詰める（英単語の間は残す）
-  title=title.replace(/([^\x00-\x7F]) +(?=[^\x00-\x7F])/g,"$1");
+  // 形：「📺 12/14(月)08:30 番組名」（曜日と時刻の間は詰める）
   const hm=`${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
-  return `📺${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]})${hm}${/^[0-9A-Za-z]/.test(title)?" ":""}${title}`;
+  return `📺 ${d.getMonth()+1}/${d.getDate()}(${WD[d.getDay()]})${hm} ${title}`;
 }
 function weeksSpan(rows){ if(!rows.length) return 0; const a=rows[0]._dt, b=rows[rows.length-1]._dt; const days=Math.floor((b-a)/86400000)+1; return Math.max(1, Math.ceil(days/7)); }
 function dateLineOf(rows){
