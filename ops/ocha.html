@@ -876,11 +876,19 @@ function analyzeImportWorkbook(wb, sourceNote){
     const exKeys=new Set([...exist.map(keyOf), ...mergedKeys]);
     const mergedN=recs.filter(x=>mergedKeys.has(keyOf(x))).length;
     const newN=recs.filter(x=>!exKeys.has(keyOf(x))).length;
+    // 前回までに取り込んだ申込は確認済み：確認・修正の一覧や警告には出さない。
+    // ただしシートの同伴者の欄が前回取り込んだときから書き換わっていたら、もう一度出す
+    const exMap=new Map(exist.map(a=>[keyOf(a),a]));
+    for(const x of recs){
+      x.sig=impSig(x);
+      const a=exMap.get(keyOf(x));
+      x.known = mergedKeys.has(keyOf(x)) || !!(a && (a.locked || !a.rawSig || a.rawSig===x.sig));
+    }
     const recKeys=new Set(recs.map(keyOf));
     const gone=exist.filter(a=>!recKeys.has(keyOf(a)));
     const persons=recs.reduce((s,x)=>s+1+x.companions.length,0);
     const matched=recs.filter(x=>findPersonMatch(x.name,x.phone,x.kana)).length;
-    const warns=recs.filter(x=>x.countWarn);
+    const warns=recs.filter(x=>x.countWarn && !x.known);
     const extras=recs.filter(x=>x.extraRaw);
     importCtx={recs};
     pv.innerHTML=`${sourceNote?`<p class="muted">${esc(sourceNote)}</p>`:""}<div class="notice ok">シート「${esc(best.sn)}」から <b>${recs.length}件・${persons}名</b> を読み取りました（新規 ${newN}件 ／ 更新 ${recs.length-newN-mergedN}件${mergedN?` ／ 追加申込としてまとめ済み ${mergedN}件`:""}）。名簿と一致 ${matched}件。</div>
@@ -893,14 +901,17 @@ function analyzeImportWorkbook(wb, sourceNote){
 }
 /* ---------- 取り込み前に、読み取った同伴者を1件ずつ直す ---------- */
 let impFixAll=false;
-function impNeedsCheck(x){ return !!(x.extraRaw || x.countWarn || x.edited); }
+function impNeedsCheck(x){ return !!(x.edited || (!x.known && (x.extraRaw || x.countWarn))); }
+// シートの同伴者まわりの内容（変わったかどうかの比較用）
+function impSig(x){ return JSON.stringify([x.declared||"", x.extraRaw||"", (x.companions||[]).map(c=>[c.name,c.kana||""])]); }
 function renderImportFix(){
   const box=document.getElementById("imp_fix"); if(!box||!importCtx) return;
   const recs=importCtx.recs;
   const list=recs.map((x,i)=>({x,i})).filter(o=>impFixAll||impNeedsCheck(o.x));
   const need=recs.filter(impNeedsCheck).length;
+  const knownN=recs.filter(x=>x.known && (x.extraRaw||x.countWarn)).length;
   box.innerHTML=`<h3 style="margin-top:14px">✏ 読み取り結果の確認・修正</h3>
-    <p class="muted" style="margin:2px 0 6px">「6人目以降」欄がある申込や、人数が合わない申込（${need}件）を表示しています。違うところはここで直してから取り込めます。直した申込は、次回取り込み直しても上書きされません。</p>
+    <p class="muted" style="margin:2px 0 6px">「6人目以降」欄がある申込や、人数が合わない申込（${need}件）を表示しています。違うところはここで直してから取り込めます。直した申込は、次回取り込み直しても上書きされません。${knownN?`<br>前回までに取り込んで確認済みの申込（${knownN}件）は表示していません。`:""}</p>
     <label style="font-size:13px;display:block;margin-bottom:6px"><input type="checkbox" ${impFixAll?"checked":""} onchange="impFixAll=this.checked;renderImportFix()"> すべての申込（${recs.length}件）を表示して直す</label>
     ${list.length?list.map(({x,i})=>`<div class="card" style="padding:10px 12px;margin:8px 0;${x.edited?"border-color:var(--accent)":""}">
       <div class="flex" style="justify-content:space-between"><span><b>${esc(x.name)}様</b>${x.kana?`（${esc(x.kana)}）`:""}　同伴 <b>${x.companions.filter(c=>c.name.trim()).length}名</b>${x.declared?`<span class="muted">（申込時の回答「${esc(x.declared)}」）</span>`:""}</span>${x.edited?`<span class="muted" style="color:var(--accent)">✏ 修正済み</span>`:""}</div>
@@ -928,7 +939,7 @@ function runImport(){
     let a=map.get(keyOf(r));
     if(!a){ a={id:uid(), eventId:curEventId, kind:"applicant", source:"form", paid:false}; D.teaApps.push(a); add++; } else upd++;
     const before=a.companions?headcount(a):null;
-    Object.assign(a,{ts:r.ts, receivedAt:r.ts, email:r.email, name:r.name, kana:r.kana, zip:r.zip, pref:r.pref, addr:r.addr, phone:r.phone, answers:r.answers});
+    Object.assign(a,{ts:r.ts, receivedAt:r.ts, email:r.email, name:r.name, kana:r.kana, zip:r.zip, pref:r.pref, addr:r.addr, phone:r.phone, answers:r.answers, rawSig:r.sig||impSig(r)});
     // 手で直した・まとめた申込は、同伴者と要望を上書きしない
     if(r.edited){
       // 取り込み前の画面で直した同伴者を使い、以後の取り込み直しで上書きしないよう固定する
