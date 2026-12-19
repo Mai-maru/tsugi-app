@@ -641,6 +641,7 @@ function saveApp(id, kind){
   if(!a){ a={id:uid(), eventId:curEventId, kind, source:"manual", receivedAt:new Date().toISOString().slice(0,19)}; D.teaApps.push(a); }
   const newComps=parseCompanionLines(g("ap_comp"));
   if(id && compToText(a.companions)!==compToText(newComps)) a.locked=true;   // 再取込で上書きしない
+  if(id && a.source==="form" && !a.srcName && nameKey(a.name)!==nameKey(name)) a.srcName=a.name;   // シート上の代表者名（再取込の照合用）
   a.name=name; a.kana=g("ap_kana"); a.companions=newComps; a.memo=g("ap_memo");
   if(kind==="visitor"){ a.affiliation=g("ap_aff"); }
   else {
@@ -654,7 +655,25 @@ function saveApp(id, kind){
   a.countWarn=null;
   closeDialog(); save(); refresh();
 }
-function appKey(a){ return (a.ts||a.receivedAt)+"|"+nameKey(a.name); }
+function appKey(a){ return (a.ts||a.receivedAt)+"|"+nameKey(a.srcName||a.name); }
+// シートの行と、取り込み済みの申込を突き合わせる。基本は「受付日時＋シート上の代表者名」。
+// それで見つからないときは、受付日時が同じ申込がシートにもアプリにも1件ずつしかなければ同じ申込とみなす
+function matchImportApps(recs, exist){
+  const rk=x=>(x.ts||x.receivedAt)+"|"+nameKey(x.name);
+  const byKey=new Map(exist.map(a=>[appKey(a),a]));
+  const tsOf=x=>String(x.ts||x.receivedAt||"");
+  const recTs={}, exTs={};
+  for(const x of recs) recTs[tsOf(x)]=(recTs[tsOf(x)]||0)+1;
+  for(const a of exist) exTs[tsOf(a)]=(exTs[tsOf(a)]||[]).concat([a]);
+  const used=new Set(), m=new Map();
+  for(const x of recs){ const a=byKey.get(rk(x)); if(a){ m.set(x,a); used.add(a); } }
+  for(const x of recs){
+    if(m.has(x)) continue;
+    const t=tsOf(x), cand=(exTs[t]||[]).filter(a=>!used.has(a));
+    if(t && recTs[t]===1 && cand.length===1 && (exTs[t]||[]).length===1){ m.set(x,cand[0]); used.add(cand[0]); }
+  }
+  return m;   // シートの行 → 取り込み済みの申込
+}
 async function mergeApps(srcId, dstId, silent){
   const src=D.teaApps.find(x=>x.id===srcId), dst=D.teaApps.find(x=>x.id===dstId); if(!src||!dst) return;
   if(!silent && !await ask(`${src.name}様（${(src.receivedAt||"").slice(5,10)}・${headcount(src)}名）の申込を、${dst.name}様（${(dst.receivedAt||"").slice(5,10)}）の申込にまとめます。
@@ -873,19 +892,18 @@ function analyzeImportWorkbook(wb, sourceNote){
     const exist=eventApps().filter(a=>a.source==="form");
     const keyOf=x=>(x.ts||x.receivedAt)+"|"+nameKey(x.name);
     const mergedKeys=new Set(eventApps().flatMap(a=>a.mergedKeys||[]));
-    const exKeys=new Set([...exist.map(keyOf), ...mergedKeys]);
+    const match=matchImportApps(recs.filter(x=>!mergedKeys.has(keyOf(x))), exist);
     const mergedN=recs.filter(x=>mergedKeys.has(keyOf(x))).length;
-    const newN=recs.filter(x=>!exKeys.has(keyOf(x))).length;
+    const newN=recs.filter(x=>!mergedKeys.has(keyOf(x)) && !match.has(x)).length;
     // 前回までに取り込んだ申込は確認済み：確認・修正の一覧や警告には出さない。
     // ただしシートの同伴者の欄が前回取り込んだときから書き換わっていたら、もう一度出す
-    const exMap=new Map(exist.map(a=>[keyOf(a),a]));
     for(const x of recs){
       x.sig=impSig(x);
-      const a=exMap.get(keyOf(x));
+      const a=match.get(x);
       x.known = mergedKeys.has(keyOf(x)) || !!(a && (a.locked || !a.rawSig || a.rawSig===x.sig));
     }
-    const recKeys=new Set(recs.map(keyOf));
-    const gone=exist.filter(a=>!recKeys.has(keyOf(a)));
+    const matchedApps=new Set(match.values());
+    const gone=exist.filter(a=>!matchedApps.has(a));
     const persons=recs.reduce((s,x)=>s+1+x.companions.length,0);
     const matched=recs.filter(x=>findPersonMatch(x.name,x.phone,x.kana)).length;
     const warns=recs.filter(x=>x.countWarn && !x.known);
@@ -932,14 +950,17 @@ function impAdd(i){ const x=importCtx.recs[i]; x.companions.push({name:"",kana:"
 function runImport(){
   const recs=importCtx?.recs||[]; let add=0, upd=0;
   const keyOf=x=>(x.ts||x.receivedAt)+"|"+nameKey(x.name);
-  const map=new Map(eventApps().filter(a=>a.source==="form").map(a=>[keyOf(a),a]));
   const mergedKeys=new Set(eventApps().flatMap(a=>a.mergedKeys||[]));
+  const match=matchImportApps(recs.filter(r=>!mergedKeys.has(keyOf(r))), eventApps().filter(a=>a.source==="form"));
   for(const r of recs){
     if(mergedKeys.has(keyOf(r))) continue;   // 別の申込にまとめた追加申込は取り込まない
-    let a=map.get(keyOf(r));
+    let a=match.get(r);
     if(!a){ a={id:uid(), eventId:curEventId, kind:"applicant", source:"form", paid:false}; D.teaApps.push(a); add++; } else upd++;
     const before=a.companions?headcount(a):null;
-    Object.assign(a,{ts:r.ts, receivedAt:r.ts, email:r.email, name:r.name, kana:r.kana, zip:r.zip, pref:r.pref, addr:r.addr, phone:r.phone, answers:r.answers, rawSig:r.sig||impSig(r)});
+    // アプリで代表者を変えた申込（シート上の名前と今の名前が違う）は、代表者の名前・連絡先を上書きしない
+    const repChanged=!!(a.name && nameKey(a.name)!==nameKey(r.name));
+    Object.assign(a,{ts:r.ts, receivedAt:r.ts, answers:r.answers, rawSig:r.sig||impSig(r), srcName:r.name});
+    if(!repChanged) Object.assign(a,{email:r.email, name:r.name, kana:r.kana, zip:r.zip, pref:r.pref, addr:r.addr, phone:r.phone});
     // 手で直した・まとめた申込は、同伴者と要望を上書きしない
     if(r.edited){
       // 取り込み前の画面で直した同伴者を使い、以後の取り込み直しで上書きしないよう固定する
