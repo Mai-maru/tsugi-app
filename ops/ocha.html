@@ -167,6 +167,7 @@ a.tel{display:inline-block;margin-top:2px;font-size:14px;font-weight:700;color:v
   <button data-tab="apps">申込</button>
   <button data-tab="perks">特典</button>
   <button data-tab="seats">配席</button>
+  <button data-tab="notice">告知文</button>
   <button data-tab="remind">リマインド文</button>
   <button data-tab="checkin">当日受付</button>
   <button data-tab="lottery">抽選会</button>
@@ -176,6 +177,7 @@ a.tel{display:inline-block;margin-top:2px;font-size:14px;font-weight:700;color:v
   <section class="tab" id="tab-apps"></section>
   <section class="tab" id="tab-perks"></section>
   <section class="tab" id="tab-seats"></section>
+  <section class="tab" id="tab-notice"></section>
   <section class="tab" id="tab-remind"></section>
   <section class="tab" id="tab-checkin"></section>
   <section class="tab" id="tab-lottery"></section>
@@ -1572,6 +1574,146 @@ function exportSeatList(){
   XLSX.writeFile(wb, `${ev.title}_配席一覧.xlsx`.replace(/[\\\/:*?"<>|]/g,"_"));
 }
 
+/* ================= 告知文（公式LINE用：お茶会のご案内・一次締切のリマインド） ================= */
+const LINE_LIMIT=500;   // 公式LINEの1通あたりの文字数上限
+function charLen(t){ return [...String(t||"")].length; }
+// 最終締切の初期値：お茶会の前週の金曜日（お茶会の週の月曜日の3日前）
+function defaultFinalDeadline(iso){
+  if(!iso) return ""; const d=new Date(iso+"T00:00:00"); const back=(d.getDay()+6)%7;   // 月曜からの日数
+  d.setDate(d.getDate()-back-3); const p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+}
+const DEFAULT_NOTICE1 = `🫖美空真瑠 お茶会＠東京のご案内 🗼
+
+いつも美空真瑠に温かいご声援を賜り、誠にありがとうございます。
+まもなく始まる東京宝塚劇場 『エリザベート－愛と死の輪舞（ロンド）－』花組公演期間中に、{会場}にてお茶会を開催いたします。
+
+【日時】
+{日付}
+18:45〜 開場・受付開始
+19:40〜 真瑠くん到着次第、開始予定
+
+【会場】
+{会場}
+（東京都千代田区平河町2-4-1）
+
+【会費】
+会員様：8,000円
+非会員様：8,500円
+
+【振込先】
+三井住友銀行　夙川支店
+　　　　　シュクガワシテン
+普通口座　4351469
+合同会社セルクル
+
+会費のお振り込みが完了しましたら、お手数ではございますが、お振込名義とお振り込み完了の旨をこちらのLINEへご一報くださいませ。
+
+※ 東京お茶会代と分かるようにお振込名義人様の前にアルファベット『TT』を入力しお振込お願いいたします。
+※お振込後、お客様ご都合のキャンセルによる返金等はいたしかねます。
+
+【お申込み方法】
+下記のお申込みフォームに必要事項をご記入の上、ご送信ください。
+▼お茶会参加お申込みフォーム
+{フォームURL}
+
+※ご同伴者様の人数に制限はございません。グループでお申込みいただいた方への特典もご用意しておりますので、ぜひご友人やお知り合いの方もお誘いくださいませ。
+
+【グループ申込特典！】
+ご同伴者様を含め10名様以上でお申込みくださった場合、グループ全員のお茶会プログラム写真に真瑠くん直筆サインを入れさせていただきます。
+また、代表者様には「真瑠くんお礼動画メッセージ」をプレゼントいたします。
+
+【お申込み締切日】
+{一次締切}
+
+皆様のご参加を心よりお待ちしております✨
+
+CERCLE Mi-Sol-La`;
+const DEFAULT_NOTICE2 = `🫖お茶会＠東京 本日一次締切です🗼
+
+本日{一次締切}は東京お茶会の一次締切日です。
+お申込みがまだの方は、ぜひ本日中にお手続きくださいませ。
+
+【開催日】{日付}
+【会場】{会場}
+
+▼お申込みフォーム
+{フォームURL}
+
+明日以降も、お席のご用意が可能な限り追加のお申込みをお受けいたします。
+最終締切は【{最終締切}】です。ご都合がついた場合やお連れ様のお申込みも、ぜひご検討くださいませ。
+
+※一次締切までのお申込み人数をもとに会場を準備します。満席となった場合は最終締切前に受付終了となりますので、お決まりの方は順次お早めにお申込みくださいませ。
+※フォームにご入力いただける間は受付中です。
+※一次締切後にお申込みの方は、それまでにお申込みの方とお席が離れたり、連席のご希望に添えない場合がございます。ご了承くださいませ。
+
+皆様のご参加を心よりお待ちしております✨
+
+CERCLE Mi-Sol-La`;
+function noticeOf(ev){ ev.notice=ev.notice||{}; return ev.notice; }
+function fillNotice(t, ev){
+  const n=noticeOf(ev); const d2=n.d2||defaultFinalDeadline(ev.date);
+  return String(t||"").replace(/\{一次締切\}/g, n.d1?fmtDate(n.d1):"（一次締切日を入れてください）")
+    .replace(/\{最終締切\}/g, d2?fmtDate(d2):"（最終締切日を入れてください）")
+    .replace(/\{フォームURL\}/g, n.formUrl||"（フォームのURLを入れてください）")
+    .replace(/\{日付\}/g, ev.date?fmtDate(ev.date):"").replace(/\{会場\}/g, ev.venue||"").replace(/\{開催名\}/g, ev.title||"");
+}
+// 500文字を超えるときは、空行で区切った段落の切れ目で吹き出しを分ける
+function splitLine(text){
+  const paras=String(text).split(/\n{2,}/); const out=[]; let cur="";
+  for(const p of paras){
+    const add=cur?cur+"\n\n"+p:p;
+    if(charLen(add)<=LINE_LIMIT){ cur=add; continue; }
+    if(cur) out.push(cur);
+    if(charLen(p)<=LINE_LIMIT){ cur=p; continue; }
+    // 1段落だけで500文字を超えるときは行の切れ目で分ける
+    cur=""; for(const l of p.split("\n")){ const a2=cur?cur+"\n"+l:l; if(charLen(a2)<=LINE_LIMIT) cur=a2; else { if(cur) out.push(cur); cur=l; } }
+  }
+  if(cur) out.push(cur);
+  return out;
+}
+let noticeKind="1";
+function renderNotice(){
+  const el=document.getElementById("tab-notice"); if(needEvent(el)) return;
+  const ev=curEvent(), n=noticeOf(ev);
+  const tmpl=noticeKind==="1"?(n.tpl1||DEFAULT_NOTICE1):(n.tpl2||DEFAULT_NOTICE2);
+  const parts=splitLine(fillNotice(tmpl, ev));
+  const d2def=defaultFinalDeadline(ev.date);
+  el.innerHTML=`<h2>告知文（公式LINE用）</h2>
+  <div class="card">
+    <div class="flex" style="flex-wrap:wrap;gap:10px">
+      <label>一次締切 <input type="date" value="${esc(n.d1||"")}" onchange="setNotice('d1',this.value)"></label>
+      <label>最終締切 <input type="date" value="${esc(n.d2||d2def)}" onchange="setNotice('d2',this.value)"></label>
+      ${n.d2&&n.d2!==d2def?`<button class="btn ghost sm" onclick="setNotice('d2','')">前週の金曜日（${esc(fmtDate(d2def))}）に戻す</button>`:`<span class="muted">初期値はお茶会の前週の金曜日です</span>`}
+    </div>
+    <label class="fld" style="margin-top:8px">申込フォームのURL</label>
+    <input type="text" value="${esc(n.formUrl||"")}" placeholder="https://forms.gle/…" onchange="setNotice('formUrl',this.value.trim())">
+  </div>
+  <div class="flex" style="margin:10px 0">
+    <button class="btn ${noticeKind==="1"?"":"ghost"} sm" onclick="noticeKind='1';renderNotice()">① お茶会のご案内（最初の告知）</button>
+    <button class="btn ${noticeKind==="2"?"":"ghost"} sm" onclick="noticeKind='2';renderNotice()">② 一次締切当日のリマインド</button>
+  </div>
+  <p class="muted">${noticeKind==="1"?"最初の告知では、一次締切を「締切日」として案内します（最終締切は書きません）。":"一次締切の当日に送る文です。ここで初めて最終締切と、満席時の受付終了・追加申込の席についての注意を案内します。"}</p>
+  ${parts.length>1?`<div class="notice warn">公式LINEの1通${LINE_LIMIT}文字を超えるため、${parts.length}通に分けました。1回の配信に吹き出しを${parts.length}つ続けて入れてください。</div>`:""}
+  ${parts.map((t,k)=>`<div class="card">
+    <div class="flex" style="justify-content:space-between"><b>${parts.length>1?`${k+1}通目／${parts.length}通`:"配信文"}</b>
+      <span class="flex"><span class="muted">${charLen(t)}／${LINE_LIMIT}文字</span><button class="btn sm" onclick="copyNotice(${k})">📋 コピー</button></span></div>
+    <div class="msgbox" style="margin-top:6px;max-height:none">${esc(t)}</div></div>`).join("")}
+  <div class="card"><details><summary style="cursor:pointer;font-weight:700;color:var(--accent-deep)">✎ この文面のひな形を編集</summary>
+    <p class="muted" style="margin:6px 0">使える差し込み：{一次締切} {最終締切} {フォームURL} {日付} {会場} {開催名}<br>空行のところで吹き出しを分けます。ひな形はこのお茶会ごとに保存されます。</p>
+    <textarea id="nt_tmpl" rows="16">${esc(tmpl)}</textarea>
+    <div class="flex" style="margin-top:6px"><button class="btn sm" onclick="saveNoticeTmpl()">保存</button><button class="btn ghost sm" onclick="resetNoticeTmpl()">初期の文面に戻す</button></div>
+  </details></div>`;
+}
+function setNotice(k,v){ const n=noticeOf(curEvent()); if(v) n[k]=v; else delete n[k]; save(); renderNotice(); }
+function saveNoticeTmpl(){ const n=noticeOf(curEvent()); n[noticeKind==="1"?"tpl1":"tpl2"]=document.getElementById("nt_tmpl").value; save(); renderNotice(); notify("ひな形を保存しました"); }
+async function resetNoticeTmpl(){ if(!await ask("初期の文面に戻しますか？")) return; delete noticeOf(curEvent())[noticeKind==="1"?"tpl1":"tpl2"]; save(); renderNotice(); }
+async function copyNotice(k){
+  const ev=curEvent(), n=noticeOf(ev);
+  const parts=splitLine(fillNotice(noticeKind==="1"?(n.tpl1||DEFAULT_NOTICE1):(n.tpl2||DEFAULT_NOTICE2), ev));
+  const ok=await copyText(parts[k]||"");
+  notify(ok===false?"コピーできませんでした。文面を長押しでコピーしてください。":`${parts.length>1?`${k+1}通目を`:""}コピーしました`);
+}
+
 /* ================= リマインド文 ================= */
 let remindOnlyUnsent=false;
 function fillRemind(tmpl, ev, a){
@@ -1900,7 +2042,7 @@ document.getElementById("mainNav").addEventListener("click",e=>{
   refresh(); if(PASSWORD) startPolling();
 });
 function currentTab(){ return document.querySelector("#mainNav button.active")?.dataset.tab; }
-function refresh(){ ({events:renderEvents, apps:renderApps, perks:renderPerks, seats:renderSeats, remind:renderRemind, checkin:renderCheckin, lottery:renderLottery}[currentTab()]||(()=>{}))(); }
+function refresh(){ ({events:renderEvents, apps:renderApps, perks:renderPerks, seats:renderSeats, notice:renderNotice, remind:renderRemind, checkin:renderCheckin, lottery:renderLottery}[currentTab()]||(()=>{}))(); }
 function showDialog(title, body){
   document.getElementById("dialogHost").innerHTML=`<div class="ov" onclick="if(event.target===this)closeDialog()"><div class="dlg"><div class="dlg-head"><span>${esc(title)}</span><button onclick="closeDialog()">×</button></div><div class="dlg-body">${body}</div></div></div>`;
 }
