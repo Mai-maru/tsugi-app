@@ -1582,45 +1582,39 @@ function defaultFinalDeadline(iso){
   if(!iso) return ""; const d=new Date(iso+"T00:00:00"); const back=(d.getDay()+6)%7;   // 月曜からの日数
   d.setDate(d.getDate()-back-3); const p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
 }
-const DEFAULT_NOTICE1 = `🫖美空真瑠 お茶会＠東京のご案内 🗼
+const DEFAULT_NOTICE1 = `🫖美空真瑠 {会の名前}＠{地名}のご案内 🗼
 
 いつも美空真瑠に温かいご声援を賜り、誠にありがとうございます。
-まもなく始まる東京宝塚劇場 『エリザベート－愛と死の輪舞（ロンド）－』花組公演期間中に、{会場}にてお茶会を開催いたします。
+まもなく始まる{公演}期間中に、{会場}にて{会の名前}を開催いたします。
 
 【日時】
 {日付}
-18:45〜 開場・受付開始
-19:40〜 真瑠くん到着次第、開始予定
+{開場}〜 開場・受付開始
+{開始}〜 真瑠くん到着次第、開始予定
 
 【会場】
 {会場}
-（東京都千代田区平河町2-4-1）
+{住所}
 
 【会費】
-会員様：8,000円
-非会員様：8,500円
+{会費}
 
 【振込先】
-三井住友銀行　夙川支店
-　　　　　シュクガワシテン
-普通口座　4351469
-合同会社セルクル
+{振込先}
 
 会費のお振り込みが完了しましたら、お手数ではございますが、お振込名義とお振り込み完了の旨をこちらのLINEへご一報くださいませ。
 
-※ 東京お茶会代と分かるようにお振込名義人様の前にアルファベット『TT』を入力しお振込お願いいたします。
+※ {地名}{会の名前}代と分かるようにお振込名義人様の前にアルファベット『{振込記号}』を入力しお振込お願いいたします。
 ※お振込後、お客様ご都合のキャンセルによる返金等はいたしかねます。
 
 【お申込み方法】
 下記のお申込みフォームに必要事項をご記入の上、ご送信ください。
-▼お茶会参加お申込みフォーム
+▼{会の名前}参加お申込みフォーム
 {フォームURL}
 
-※ご同伴者様の人数に制限はございません。グループでお申込みいただいた方への特典もご用意しておりますので、ぜひご友人やお知り合いの方もお誘いくださいませ。
+※ご同伴者様の人数に制限はございません。{グループ案内}
 
-【グループ申込特典！】
-ご同伴者様を含め10名様以上でお申込みくださった場合、グループ全員のお茶会プログラム写真に真瑠くん直筆サインを入れさせていただきます。
-また、代表者様には「真瑠くんお礼動画メッセージ」をプレゼントいたします。
+{特典}
 
 【お申込み締切日】
 {一次締切}
@@ -1628,9 +1622,9 @@ const DEFAULT_NOTICE1 = `🫖美空真瑠 お茶会＠東京のご案内 🗼
 皆様のご参加を心よりお待ちしております✨
 
 CERCLE Mi-Sol-La`;
-const DEFAULT_NOTICE2 = `🫖お茶会＠東京 本日一次締切です🗼
+const DEFAULT_NOTICE2 = `🫖{会の名前}＠{地名} 本日一次締切です🗼
 
-本日{一次締切}は東京お茶会の一次締切日です。
+本日{一次締切}は{地名}{会の名前}の一次締切日です。
 お申込みがまだの方は、ぜひ本日中にお手続きくださいませ。
 
 【開催日】{日付}
@@ -1649,13 +1643,53 @@ const DEFAULT_NOTICE2 = `🫖お茶会＠東京 本日一次締切です🗼
 皆様のご参加を心よりお待ちしております✨
 
 CERCLE Mi-Sol-La`;
+const DEFAULT_BANK = "三井住友銀行　夙川支店\n　　　　　シュクガワシテン\n普通口座　4351469\n合同会社セルクル";
+const DEFAULT_PERK_TEXT = "グループ全員のお茶会プログラム写真に真瑠くん直筆サインを入れさせていただきます。\nまた、代表者様には「真瑠くんお礼動画メッセージ」をプレゼントいたします。";
+// 案内文の設定項目（空欄のときは初期値。初期値はお茶会の登録内容から）
+const NOTICE_FIELDS = [
+  ["kind","会の名前（例：お茶会、親睦会）","text", ev=>"お茶会"],
+  ["area","地名（例：東京）","text", ev=>/東京/.test(ev.title||"")?"東京":/宝塚|兵庫|大阪/.test(ev.title||"")?"宝塚":""],
+  ["show","公演（例：東京宝塚劇場 『…』花組公演）","text", ev=>{ const sh=(typeof D!=="undefined"&&D.shows||[]).find(x=>x.id===ev.showId); return sh?sh.title:""; }],
+  ["openTime","開場・受付開始","time", ev=>""],
+  ["startTime","開始予定","time", ev=>ev.startTime||""],
+  ["address","会場の住所","text", ev=>""],
+  ["feeMember","会費（会員様）","number", ev=>ev.fee||""],
+  ["feeNon","会費（非会員様）","number", ev=>""],
+  ["bank","振込先","textarea", ev=>DEFAULT_BANK],
+  ["payMark","振込名義の前に付ける文字（例：TT）","text", ev=>""],
+  ["perkMin","グループ特典の人数（○名様以上）","number", ev=>(ev.perks&&ev.perks[0]&&ev.perks[0].min)||""],
+  ["perkText","グループ特典の内容","textarea", ev=>DEFAULT_PERK_TEXT],
+];
+// 一度でも入力した項目はその値（空欄も「書かない」として尊重）。未入力なら初期値
+function noticeVal(ev,k){ const n=noticeOf(ev); const f=NOTICE_FIELDS.find(x=>x[0]===k); return (k in n)?n[k]:(f?f[3](ev):""); }
+function setNoticeField(k,v){ noticeOf(curEvent())[k]=v; save(); renderNotice(); }
+
 function noticeOf(ev){ ev.notice=ev.notice||{}; return ev.notice; }
 function fillNotice(t, ev){
   const n=noticeOf(ev); const d2=n.d2||defaultFinalDeadline(ev.date);
-  return String(t||"").replace(/\{一次締切\}/g, n.d1?fmtDate(n.d1):"（一次締切日を入れてください）")
-    .replace(/\{最終締切\}/g, d2?fmtDate(d2):"（最終締切日を入れてください）")
-    .replace(/\{フォームURL\}/g, n.formUrl||"（フォームのURLを入れてください）")
-    .replace(/\{日付\}/g, ev.date?fmtDate(ev.date):"").replace(/\{会場\}/g, ev.venue||"").replace(/\{開催名\}/g, ev.title||"");
+  const V=k=>String(noticeVal(ev,k)||"").trim();
+  const yen=v=>Number(String(v).replace(/[^\d]/g,"")).toLocaleString()+"円";
+  const fm=V("feeMember"), fn=V("feeNon");
+  const fee = fm&&fn ? `会員様：${yen(fm)}\n非会員様：${yen(fn)}` : (fm||fn) ? `お一人様：${yen(fm||fn)}` : "";
+  const pm=V("perkMin"), pt=V("perkText");
+  const perk = pm&&pt ? `【グループ申込特典！】\nご同伴者様を含め${pm}名様以上でお申込みくださった場合、${pt}` : "";
+  const groupMsg = perk ? "グループでお申込みいただいた方への特典もご用意しておりますので、ぜひご友人やお知り合いの方もお誘いくださいませ。" : "ぜひご友人やお知り合いの方もお誘いくださいませ。";
+  const addr=V("address");
+  const map={
+    "一次締切": n.d1?fmtDate(n.d1):"（一次締切日を入れてください）",
+    "最終締切": d2?fmtDate(d2):"（最終締切日を入れてください）",
+    "フォームURL": n.formUrl||"（フォームのURLを入れてください）",
+    "日付": ev.date?fmtDate(ev.date):"", "会場": ev.venue||"", "開催名": ev.title||"",
+    "会の名前": V("kind")||"お茶会", "地名": V("area"), "公演": V("show"), "開場": V("openTime"), "開始": V("startTime"),
+    "住所": addr?(/^[（(]/.test(addr)?addr:`（${addr}）`):"", "会費": fee, "振込先": V("bank"), "振込記号": V("payMark"),
+    "特典": perk, "グループ案内": groupMsg,
+  };
+  const EMPTY="\u0000";
+  let out=String(t||"").replace(/\{([^{}\n]+)\}/g,(m,k)=>k in map ? (map[k]===""?EMPTY:map[k]) : m);
+  // 値が空の差し込みがある行は、その行ごと消す（住所なし・特典なしなど）。見出しだけ残った節も消す
+  out=out.split("\n").filter(l=>!l.includes(EMPTY)).join("\n");
+  out=out.replace(/(^|\n)【[^】\n]+】\n(?=\n|$)/g,"$1");
+  return out.replace(/\n{3,}/g,"\n\n").trim();
 }
 // 500文字を超えるときは、空行で区切った段落の切れ目で吹き出しを分ける
 function splitLine(text){
@@ -1671,7 +1705,7 @@ function splitLine(text){
   if(cur) out.push(cur);
   return out;
 }
-let noticeKind="1";
+let noticeKind="1", noticeOpen=false;
 function renderNotice(){
   const el=document.getElementById("tab-notice"); if(needEvent(el)) return;
   const ev=curEvent(), n=noticeOf(ev);
@@ -1687,6 +1721,13 @@ function renderNotice(){
     </div>
     <label class="fld" style="margin-top:8px">申込フォームのURL</label>
     <input type="text" value="${esc(n.formUrl||"")}" placeholder="https://forms.gle/…" onchange="setNotice('formUrl',this.value.trim())">
+    <details style="margin-top:10px" ${noticeOpen?"open":""} ontoggle="noticeOpen=this.open"><summary style="cursor:pointer;font-weight:700;color:var(--accent-deep)">⚙ 案内文の内容（時間・会場・会費・特典など）</summary>
+      <p class="muted" style="margin:6px 0">開催日・会場名は「開催」タブの登録内容が入ります。空欄にした項目は、その行ごと文面から外れます（グループ特典を空にすると特典の段落が消えます）。</p>
+      ${NOTICE_FIELDS.map(([k,label,type])=>{ const v=noticeVal(ev,k);
+        return `<label class="fld" style="margin-top:6px">${esc(label)}</label>`+(type==="textarea"
+          ? `<textarea rows="3" onchange="setNoticeField('${k}',this.value)">${esc(v)}</textarea>`
+          : `<input type="${type==="number"?"text":type}" ${type==="number"?'inputmode="numeric"':""} value="${esc(v)}" onchange="setNoticeField('${k}',this.value.trim())">`); }).join("")}
+    </details>
   </div>
   <div class="flex" style="margin:10px 0">
     <button class="btn ${noticeKind==="1"?"":"ghost"} sm" onclick="noticeKind='1';renderNotice()">① お茶会のご案内（最初の告知）</button>
@@ -1699,7 +1740,7 @@ function renderNotice(){
       <span class="flex"><span class="muted">${charLen(t)}／${LINE_LIMIT}文字</span><button class="btn sm" onclick="copyNotice(${k})">📋 コピー</button></span></div>
     <div class="msgbox" style="margin-top:6px;max-height:none">${esc(t)}</div></div>`).join("")}
   <div class="card"><details><summary style="cursor:pointer;font-weight:700;color:var(--accent-deep)">✎ この文面のひな形を編集</summary>
-    <p class="muted" style="margin:6px 0">使える差し込み：{一次締切} {最終締切} {フォームURL} {日付} {会場} {開催名}<br>空行のところで吹き出しを分けます。ひな形はこのお茶会ごとに保存されます。</p>
+    <p class="muted" style="margin:6px 0">使える差し込み：{一次締切} {最終締切} {フォームURL} {日付} {会場} {開催名} {会の名前} {地名} {公演} {開場} {開始} {住所} {会費} {振込先} {振込記号} {特典} {グループ案内}<br>上の「案内文の内容」で決めた値が入ります。空行のところで吹き出しを分けます。ひな形はこのお茶会ごとに保存されます。</p>
     <textarea id="nt_tmpl" rows="16">${esc(tmpl)}</textarea>
     <div class="flex" style="margin-top:6px"><button class="btn sm" onclick="saveNoticeTmpl()">保存</button><button class="btn ghost sm" onclick="resetNoticeTmpl()">初期の文面に戻す</button></div>
   </details></div>`;
