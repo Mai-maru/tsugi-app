@@ -3685,9 +3685,16 @@ function fillSeatPerfSel(){
   const show=seatShow();
   const sel=document.getElementById("seatPerfSel");
   const cur=sel.value;
-  sel.innerHTML=(show?.performances||[]).slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time))
-    .map(p=>`<option value="${p.id}">${perfLabel(p)}</option>`).join("");
-  if([...sel.options].some(o=>o.value===cur)) sel.value=cur;
+  // 今日以降の回を上に（日付順）、終わった回は下にまとめて「（終了）」とグレーで表示する。配席データはそのまま残す
+  const d=new Date(), today=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const all=(show?.performances||[]).slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  const upcoming=all.filter(p=>p.date>=today), ended=all.filter(p=>p.date<today);
+  sel.innerHTML=upcoming.map(p=>`<option value="${p.id}">${perfLabel(p)}</option>`).join("")
+    +(ended.length&&upcoming.length?`<option disabled>──── 終了した公演 ────</option>`:"")
+    +ended.map(p=>`<option value="${p.id}" style="color:#9a9a9a">${perfLabel(p)}（終了）</option>`).join("");
+  if([...sel.options].some(o=>o.value===cur&&!o.disabled)) sel.value=cur;
+  else if(sel.options.length) sel.selectedIndex=0;
+  sel.style.color=ended.some(p=>p.id===sel.value)?"#9a9a9a":"";
 }
 function seatEntriesOf(show,perf){
   // この回で観劇が確定している申込行
