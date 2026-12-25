@@ -3080,7 +3080,12 @@ function renderAlloc(){
   const show=allocShow();
   const el=document.getElementById("allocBody");
   if(!show){ el.innerHTML=`<div class="card muted">公演を登録するとここに表示されます。</div>`; return; }
-  const perfs=(show.performances||[]).slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  // 今日以降の回を上に、終わった回は下にまとめる（「（終了）」・グレー）。データはそのまま残す
+  const td=new Date(), today=`${td.getFullYear()}-${String(td.getMonth()+1).padStart(2,"0")}-${String(td.getDate()).padStart(2,"0")}`;
+  const sorted=(show.performances||[]).slice().sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  const perfs=sorted.filter(p=>p.date>=today).concat(sorted.filter(p=>p.date<today));
+  const isEnded=p=>p.date<today;
+  const firstEndedId=(perfs.find(isEnded)||{}).id, hasUpcoming=perfs.some(p=>!isEnded(p));
   if(allocSelPerf && !perfs.some(p=>p.id===allocSelPerf)) allocSelPerf=null;
   for(const id of [...allocChecked]) if(!perfs.some(p=>p.id===id)) allocChecked.delete(id);
   const hasCheckedProposals=perfs.some(p=>allocChecked.has(p.id) &&
@@ -3092,6 +3097,12 @@ function renderAlloc(){
     ${hasCheckedProposals?`<button class="btn mini" onclick="confirmProposalsMulti()">✔ チェックした回の案を一括確定</button>`:""}
   </div>`;
   const cards=perfs.map(p=>{
+    const sep=(p.id===firstEndedId&&hasUpcoming)?`<div class="muted" style="grid-column:1/-1;margin:8px 0 0;font-weight:700;border-top:1px dashed var(--line);padding-top:8px">終了した公演</div>`:"";
+    return sep+allocCardHtml(show,p,isEnded(p));
+  }).join("");
+  function allocCardHtml(show,p,ended){
+    const endTag=ended?`<span style="color:#9a9a9a;font-weight:400">（終了）</span>`:"";
+    const endStyle=ended?"color:#8a8a8a;background:#f4f2f3;":"";
     const cap=Number(p.capacity)||0, dem=demandCount(show,p.id), ok=confirmedCount(show,p.id);
     const alloc=allocatedCount(show,p.id);
     const remaining=p.capacity!=null?cap-alloc:null;
@@ -3099,22 +3110,22 @@ function renderAlloc(){
     const prem=premiereLabel(p,show);
     const chk=p.blocked?"":`<input type="checkbox" class="chk" style="float:right" ${allocChecked.has(p.id)?"checked":""} onclick="event.stopPropagation();toggleAllocCheck('${p.id}')" title="一括対象にする">`;
     const premTag=prem?`<span class="tag" style="background:#f5e6f0;color:#a4456e">🎀${prem}</span> `:"";
-    if(p.blocked) return `<div class="perf-card ${allocSelPerf===p.id?"sel":""}" style="opacity:.65" onclick="allocSelPerf='${p.id}';renderAlloc()">
-      <div class="d">${perfShort(p)}${perfTag(p)}</div>
+    if(p.blocked) return `<div class="perf-card ${allocSelPerf===p.id?"sel":""}" style="opacity:.65;${endStyle}" onclick="allocSelPerf='${p.id}';renderAlloc()">
+      <div class="d">${perfShort(p)}${endTag}${perfTag(p)}</div>
       <div>${premTag}<span class="tag blocked">🚫 取次不可</span></div>
       <div class="muted" style="font-size:11px">${esc(p.blockedReason||"")}${dem?`／申込${dem}枚あり`:""}</div>
     </div>`;
     const sk=sokenOf(p);
     const sokLine=sk?`<div style="font-size:11px;color:#2e6b3a">🎌${esc(sk.name)}：付与${sk.capacity==null?"未定":sk.capacity+"枚"}／申込${demandCount(show,p.id,"s")}枚／確定${confirmedCount(show,p.id,"s")}枚</div>`:"";
-    return `<div class="perf-card ${allocSelPerf===p.id?"sel":""}" onclick="allocSelPerf='${p.id}';renderAlloc()">
-      ${chk}<div class="d">${perfShort(p)}${perfTag(p)} ${premTag}${sk?`<span class="tag" style="background:#e8f0e4;color:#2e6b3a;font-size:10px">🎌</span>`:""}</div>
+    return `<div class="perf-card ${allocSelPerf===p.id?"sel":""}" style="${endStyle}" onclick="allocSelPerf='${p.id}';renderAlloc()">
+      ${chk}<div class="d">${perfShort(p)}${endTag}${perfTag(p)} ${premTag}${sk?`<span class="tag" style="background:#e8f0e4;color:#2e6b3a;font-size:10px">🎌</span>`:""}</div>
       <div class="muted">付与 ${p.capacity==null?"未定":cap+"枚"} ／ 申込 ${dem}枚 ／ 確定 ${ok}枚</div>
       ${sokLine}
       ${cap?`<div class="bar"><i style="width:${Math.min(dem/cap*100,100)}%;background:${over?"var(--ng)":"var(--ok)"}"></i></div>
       <div style="margin-top:4px">${ok>cap?`<span class="tag st-ng">⚠確定超過 +${ok-cap}</span>`:""}${over?`<span class="tag st-ng">申込超過 +${dem-cap}</span>`:`<span class="tag st-ok">空き ${cap-dem}</span>`}
       ${remaining>0?`<span class="tag st-transfer" title="確定・案○を除いた残り">残枠${remaining}</span>`:""}</div>`:""}
     </div>`;
-  }).join("");
+  }
   let detail="";
   if(allocSelPerf){
     const p=perfs.find(x=>x.id===allocSelPerf);
