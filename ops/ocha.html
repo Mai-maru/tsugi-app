@@ -1040,22 +1040,29 @@ function seatingUnits(){
   }).sort((x,y)=>(y.prio-x.prio) || y.score-x.score || y.count-x.count || x.first.localeCompare(y.first));
 }
 const SEAT_GAP=2;   // ブロック間の通路（席数ぶん）
+// ブロックの段（b.tier）：0＝前方（ステージ側）、1＝その後ろ…。段ごとに左から並べ、後ろの段の列番号は前の段の続きとして扱う
 function seatGeo(L){
-  let off=0;
-  const geo=L.blocks.map(b=>{
+  const offs={}, geo=L.blocks.map(b=>{
+    const t=b.tier||0; const off=offs[t]||0;
     const xs=b.rows.flatMap(r=>r.seats.map(s=>s.x));
     const minX=xs.length?Math.min(...xs):0, maxX=xs.length?Math.max(...xs):0;
-    const g={b,minX,maxX,off,w:maxX-minX+1}; off+=g.w+SEAT_GAP; return g;
+    const g={b,minX,maxX,off,w:maxX-minX+1,tier:t}; offs[t]=off+g.w+SEAT_GAP; return g;
   });
-  return {geo,total:Math.max(1,off-SEAT_GAP)};
+  const tierTotal=t=>Math.max(1,(offs[t]||SEAT_GAP)-SEAT_GAP);
+  for(const g of geo) g.tierTotal=tierTotal(g.tier);
+  // 段ごとの奥行き（その段より前にある列の数）
+  const tiers=[...new Set(geo.map(g=>g.tier))].sort((a,b)=>a-b); const depth={}; let acc=0;
+  for(const t of tiers){ depth[t]=acc; acc+=Math.max(0,...geo.filter(g=>g.tier===t).flatMap(g=>g.b.rows.map(r=>r.no)))+1; }
+  for(const g of geo) g.rowBase=depth[g.tier];
+  return {geo,total:Math.max(...tiers.map(tierTotal)),tiers};
 }
 function seatIdOf(b,r,s){ return `${b.name}-${r.no}-${s.n}`; }
 function allSeats(ev){
   const L=ev&&ev.layout; if(!L) return [];
-  const {geo,total}=seatGeo(L); const center=(total-1)/2; const out=[];
+  const {geo}=seatGeo(L); const out=[];
   for(const g of geo) for(const r of g.b.rows) for(const s of r.seats){
-    const col=g.off+(g.maxX-s.x);
-    out.push({id:seatIdOf(g.b,r,s), block:g.b.name, row:r.no, n:s.n, st:s.st||"", col, rank:r.no*1000+Math.abs(col-center)});
+    const col=g.off+(g.maxX-s.x), center=(g.tierTotal-1)/2, erow=g.rowBase+r.no;   // erow：ステージから数えた列（後ろの段は前の段の続き）
+    out.push({id:seatIdOf(g.b,r,s), block:g.b.name, row:r.no, erow, n:s.n, st:s.st||"", col, rank:erow*1000+Math.abs(col-center)});
   }
   return out;
 }
@@ -1146,9 +1153,9 @@ function renderSeatsInner(){
   </div>`;
 }
 function seatMapHtml(ev, occ){
-  const L=ev.layout; const {geo}=seatGeo(L); const z=seatZoom;
-  const maxRows=Math.max(...L.blocks.map(b=>b.rows.length),1);
-  return `<div class="seat-hall" style="--c:${z}px"><div class="seat-map">${geo.map(g=>{
+  const L=ev.layout; const {geo,tiers}=seatGeo(L); const z=seatZoom;
+  const band=t=>{ const gs=geo.filter(g=>g.tier===t); const maxRows=Math.max(...gs.map(g=>g.b.rows.length),1);
+  return `<div class="seat-map">${gs.map(g=>{
     const rows=g.b.rows.slice().sort((a,b)=>b.no-a.no);   // 後ろの列を上に
     return `<div class="seat-block">
       ${seatEdit?`<div class="flex" style="justify-content:center;gap:4px;margin-bottom:2px"><button class="mini" onclick="addRow('${g.b.name}')">＋列</button>${g.b.rows.length?`<button class="mini" onclick="removeRow('${g.b.name}')">－列</button>`:""}</div>`:""}
@@ -1168,7 +1175,8 @@ function seatMapHtml(ev, occ){
         }
         return `<div class="seat-row"><span class="rowno">${r.no}</span>${seatEdit?`<button class="mini" onclick="addSeat('${g.b.name}',${r.no},'left')">＋</button><button class="mini" onclick="removeSeat('${g.b.name}',${r.no},'left')">－</button>`:""}${cells.join("")}${seatEdit?`<button class="mini" onclick="removeSeat('${g.b.name}',${r.no},'right')">－</button><button class="mini" onclick="addSeat('${g.b.name}',${r.no},'right')">＋</button>`:""}</div>`;
       }).join("")}
-      <div class="blockname">${esc(g.b.name)}ブロック</div></div>`;}).join("")}</div>
+      <div class="blockname">${esc(g.b.name)}ブロック</div></div>`;}).join("")}</div>`; };
+  return `<div class="seat-hall" style="--c:${z}px">${tiers.slice().reverse().map((t,i)=>band(t)+(i<tiers.length-1?`<div class="muted" style="text-align:center;font-size:11px;margin:6px 0;border-top:1px dashed var(--line);padding-top:4px">↓ 前方</div>`:"")).join("")}
     <div class="stage">${esc(L.front||"高砂")}（前方）</div></div>`;
 }
 function findSeat(bn,rno,n){ const b=curEvent().layout.blocks.find(x=>x.name===bn); const r=b&&b.rows.find(x=>x.no===rno); const s=r&&r.seats.find(x=>String(x.n)===String(n)); return {b,r,s}; }
@@ -1383,7 +1391,7 @@ async function autoSeat(onlyYet){
   rows.forEach(v=>v.sort((a,b)=>a.col-b.col));
   const runsOf=list=>{ const runs=[]; let cur=[]; for(const s of list){ if(used.has(s.id)) { if(cur.length) runs.push(cur); cur=[]; continue; }
       if(cur.length && s.col!==cur[cur.length-1].col+1){ runs.push(cur); cur=[]; } cur.push(s); } if(cur.length) runs.push(cur); return runs; };
-  const dist=(q,s)=>(q.block===s.block?0:50)+Math.abs(q.row-s.row)*3+Math.abs(q.col-s.col);
+  const dist=(q,s)=>(q.block===s.block?0:50)+Math.abs((q.erow||q.row)-(s.erow||s.row))*3+Math.abs(q.col-s.col);
   // 連続した席の窓：アンカー（同じグループの既配席）があれば近さ優先、なければ良い席（前列・中央）優先
   function bestWindow(T, anchors){
     let best=null;
